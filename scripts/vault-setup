@@ -25,14 +25,11 @@ vault secrets disable secret >/dev/null 2>&1 || true
 echo "Resetting userpass auth method ..."
 vault auth disable userpass >/dev/null 2>&1 || true
 
-echo "Resetting policy 'issuer-mint' ..."
-vault policy delete issuer-mint >/dev/null 2>&1 || true
+echo "Resetting token role 'preauth-code' ..."
+vault delete auth/token/roles/preauth-code >/dev/null 2>&1 || true
 
-echo "Resetting token role 'issuer-mint' ..."
-vault delete auth/token/roles/issuer-mint >/dev/null 2>&1 || true
-
-echo "Resetting per-subject claims policies ..."
-for p in $(vault policy list -format=json 2>/dev/null | jq -r '.[] | select(startswith("subject-claims-"))'); do
+echo "Resetting per-subject claims mapper policies ..."
+for p in $(vault policy list -format=json 2>/dev/null | jq -r '.[] | select(startswith("kv-mapper-") or startswith("entity-mapper-"))'); do
   vault policy delete "${p}" >/dev/null 2>&1 || true
 done
 
@@ -70,42 +67,47 @@ vault auth enable userpass >/dev/null
 
 USERPASS_ACCESSOR="$(vault auth list -format=json | jq -r '."userpass/".accessor')"
 
-# Policy granting each subject read-only access to their own claims, keyed
-# by their own Identity entity name — one shared, templated policy for all
-# subjects.
+# Claims mappers (see the credential configurations' ClaimsMapper): a kv
+# mapper reads a subject's record per credential type at
+# secret/subjects/<username>/<type>; an entity mapper reads the subject's
+# Identity entity metadata. A subject's own login token reads its own
+# records through kv-mapper-self — one shared, templated policy for all
+# subjects — and its own entity through Vault's built-in default policy.
 #
-echo "Writing policy 'subject-self' ..."
-vault policy write subject-self - >/dev/null <<'EOF'
-path "secret/data/subjects/{{identity.entity.name}}" {
+echo "Writing policy 'kv-mapper-self' ..."
+vault policy write kv-mapper-self - >/dev/null <<'EOF'
+path "secret/data/subjects/{{identity.entity.name}}/*" {
   capabilities = ["read"]
 }
 EOF
 
-# Issue #13: delegated pre-authorized-code minting. Max (the issuer persona)
-# can mint a code for Alice without ever holding read access to her claims
-# themself, and without Vault trying (and failing, see #5's history with
-# `allowed_entity_aliases`) to bind a new token to Alice's existing entity.
-#
-# Instead: each subject gets their own named, literal-path policy
-# (`subject-claims-<username>`, written in create_user below) alongside
-# their self-service `subject-self` policy. A token role scopes *which*
-# policies are ever grantable through it (`allowed_policies_glob`), and Max
-# only needs the right to invoke that role — not the target policy itself.
-# Minting is then just `vault write -wrap-ttl=... auth/token/create/issuer-mint
-# policies=subject-claims-alice`, and redemption is `vault unwrap`: the
-# result is a real Vault token, scoped to exactly that one subject's claims,
+# Pre-authorized codes (issue #13's delegated minting): an offer creator
+# can mint a code for a subject without ever holding read access to that
+# subject's claims, and without Vault trying (and failing, see #5's
+# history with `allowed_entity_aliases`) to bind a new token to the
+# subject's existing entity. Minted tokens have no entity, so instead of
+# templated policies they carry literal per-subject claims mapper policies
+# (`kv-mapper-<username>-<type>`, `entity-mapper-<username>`, written in
+# create_user below) — only the one the offered configuration's mapper
+# needs. The `preauth-code` token role scopes which policies are ever
+# grantable through it (`allowed_policies_glob`); the creator only needs
+# the right to invoke that role (`preauth-code-create`), not the policies
+# themselves. Minting is `vault write -wrap-ttl=...
+# auth/token/create/preauth-code policies=kv-mapper-alice-natural_person`;
+# the wrapping token is the pre-authorized code, and redemption is an
+# unwrap: a real Vault token scoped to exactly that one subject's claims,
 # with Vault itself handling single-use/TTL/opacity.
 #
-echo "Writing policy 'issuer-mint' ..."
-vault policy write issuer-mint - >/dev/null <<'EOF'
-path "auth/token/create/issuer-mint" {
+echo "Writing policy 'preauth-code-create' ..."
+vault policy write preauth-code-create - >/dev/null <<'EOF'
+path "auth/token/create/preauth-code" {
   capabilities = ["create", "update"]
 }
 EOF
 
-echo "Writing token role 'issuer-mint' ..."
-vault write auth/token/roles/issuer-mint \
-  allowed_policies_glob="subject-claims-*" \
+echo "Writing token role 'preauth-code' ..."
+vault write auth/token/roles/preauth-code \
+  allowed_policies_glob="kv-mapper-*,entity-mapper-*" \
   orphan=true \
   token_type=service \
   explicit_max_ttl=1h >/dev/null
@@ -117,8 +119,8 @@ vault write auth/token/roles/issuer-mint \
 # so a policy can grant it per target user, per credential configuration
 # ("oid4vci/offers/+/<config>"), or, as here, for any of them.
 #
-echo "Writing policy 'offer-create' ..."
-vault policy write offer-create - >/dev/null <<'EOF'
+echo "Writing policy 'credential-offer-create' ..."
+vault policy write credential-offer-create - >/dev/null <<'EOF'
 path "oid4vci/offers/*" {
   capabilities = ["create"]
 }
@@ -162,11 +164,11 @@ create_user() {
   case "${role}" in
     "${ROLE_ISSUER}")
       echo "Creating issuer user '${username}' ..."
-      vault write "auth/userpass/users/${username}" password="password" token_policies="issuer-mint" >/dev/null
+      vault write "auth/userpass/users/${username}" password="password" token_policies="credential-offer-create,preauth-code-create" >/dev/null
       ;;
     "${ROLE_HOLDER}")
       echo "Creating holder user '${username}' ..."
-      vault write "auth/userpass/users/${username}" password="password" token_policies="subject-self" >/dev/null
+      vault write "auth/userpass/users/${username}" password="password" token_policies="kv-mapper-self" >/dev/null
       ;;
     "${ROLE_VERIFIER}")
       # Placeholder: no dedicated policy yet (OID4VP verifier work isn't scoped).
@@ -194,16 +196,23 @@ create_user() {
     mount_accessor="${USERPASS_ACCESSOR}" >/dev/null
 
   if [ "${role}" = "${ROLE_HOLDER}" ]; then
-    echo "Writing claims for '${username}' ..."
-    vault kv put "secret/subjects/${username}" \
+    echo "Writing natural_person claims for '${username}' ..."
+    vault kv put "secret/subjects/${username}/natural_person" \
       firstName="${first_name}" \
       familyName="${family_name}" \
       email="${email}" \
       id="${username}" >/dev/null
 
-    echo "Writing policy 'subject-claims-${username}' ..."
-    vault policy write "subject-claims-${username}" - >/dev/null <<EOF
-path "secret/data/subjects/${username}" {
+    echo "Writing policy 'kv-mapper-${username}-natural_person' ..."
+    vault policy write "kv-mapper-${username}-natural_person" - >/dev/null <<EOF
+path "secret/data/subjects/${username}/natural_person" {
+  capabilities = ["read"]
+}
+EOF
+
+    echo "Writing policy 'entity-mapper-${username}' ..."
+    vault policy write "entity-mapper-${username}" - >/dev/null <<EOF
+path "identity/entity/name/${username}" {
   capabilities = ["read"]
 }
 EOF
@@ -229,12 +238,10 @@ decode_jwt_payload() {
 create_user "${ROLE_HOLDER}" "alice" "Alice" "Wonderland" "alice@email.com"
 
 #
-# Issuer persona: Max, who will mint pre-authorized codes for holders.
+# Issuer persona: Max, who creates credential offers, including
+# pre-authorized codes, for holders.
 #
 create_user "${ROLE_ISSUER}" "max" "Max" "Mustermann" "max@email.com"
-
-echo "Granting issuer 'max' credential offer creation ..."
-vault write auth/userpass/users/max token_policies="issuer-mint,offer-create" >/dev/null
 
 # Demonstrate: Alice drives a standard OAuth 2.0 Authorization Code flow
 # against Vault's own OIDC provider, and ends up viewing her own claims via
@@ -274,10 +281,10 @@ curl -s -H "Authorization: Bearer ${OAUTH_ACCESS_TOKEN}" \
   "${VAULT_ADDR}/v1/identity/oidc/provider/oid4vc/userinfo" | jq '{sub}'
 
 # Demonstrate: Max, who holds no access to Alice's claims themself, mints a
-# pre-authorized code for her via the issuer-mint role; whoever redeems it
-# gets a real, single-use Vault token scoped to exactly her claims — no
-# entity binding, no privileged credential needed on max's part beyond the
-# right to invoke this one role.
+# pre-authorized code for her via the preauth-code role; whoever redeems it
+# gets a real, single-use Vault token scoped to exactly her natural_person
+# claims — no entity binding, no privileged credential needed on max's
+# part beyond the right to invoke this one role.
 #
 echo
 echo "Logging in as 'max' ..."
@@ -285,7 +292,7 @@ MAX_TOKEN="$(vault login -method=userpass -token-only username=max password=pass
 
 echo "Max mints a wrapped, single-use pre-authorized code scoped to Alice's claims ..."
 PREAUTH_CODE="$(VAULT_TOKEN="${MAX_TOKEN}" vault write -wrap-ttl=5m -format=json \
-  auth/token/create/issuer-mint policies=subject-claims-alice ttl=1h renewable=false \
+  auth/token/create/preauth-code policies=kv-mapper-alice-natural_person ttl=1h renewable=false \
   | jq -r '.wrap_info.token')"
 echo "Pre-authorized code: ${PREAUTH_CODE}"
 
@@ -295,7 +302,7 @@ REDEEMED_TOKEN="$(vault unwrap -format=json "${PREAUTH_CODE}" | jq -r '.auth.cli
 echo "Redeemed token's policies: $(vault token lookup -format=json "${REDEEMED_TOKEN}" | jq -c '.data.policies')"
 
 echo "Fetching Alice's claims using the redeemed token, to prove delegated minting works end-to-end ..."
-VAULT_TOKEN="${REDEEMED_TOKEN}" vault kv get -mount=secret subjects/alice
+VAULT_TOKEN="${REDEEMED_TOKEN}" vault kv get -mount=secret subjects/alice/natural_person
 
 echo
 echo "Vault setup complete"

@@ -11,6 +11,7 @@ import (
 	co "github.com/tdiesler/nessus-oid4vc-go/pkg/common"
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/holder"
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/oid4vci"
+	"github.com/tdiesler/nessus-oid4vc-go/pkg/protocol"
 )
 
 // TestDecodeDisclosure checks decodeDisclosure recovers an SD-JWT
@@ -113,12 +114,11 @@ func TestVcGetRefreshesNearExpiryToken(t *testing.T) {
 // grant offer, then an authorization_code grant offer — which alice's
 // wallet fetches. Alice then redeems both with vc redeem --from-offer,
 // without naming herself: the pre-authorized offer (index 1) without any
-// login, leaving the offer-creating user current, then the
-// authorization_code offer (then the only one) with a headless login as
-// alice, making her current. Each must store a freshly issued credential
-// for alice — both under the same credential identifier, Keycloak's for
-// that configuration — and remove the offer. Offers the wallet already
-// holds are cleared first.
+// login, then the authorization_code offer (then the only one) with a
+// headless login as alice. Each must store a freshly issued credential
+// and a session for alice — the credential under the same credential
+// identifier, Keycloak's for that configuration — make her current, and
+// remove the offer. Offers the wallet already holds are cleared first.
 func TestVcRedeem(t *testing.T) {
 	iss := holder.IssuerKeycloak
 	credentialIdentifier := "oid4vc_natural_person_jwt_0000"
@@ -163,7 +163,9 @@ func TestVcRedeem(t *testing.T) {
 	require.NotNil(t, conn.CredentialOffers[0].Grants.AuthorizationCode)
 	preAuthVc := conn.Credentials[credentialIdentifier]
 	require.NotEmpty(t, preAuthVc)
-	requireCurrentUser(t, iss, co.UserMax)
+	require.NotNil(t, conn.Token)
+	require.False(t, conn.Token.Anonymous)
+	requireCurrentUser(t, iss, co.UserAlice)
 
 	redeem.Index = 0
 	redeem.Password = co.UserPassword
@@ -180,11 +182,11 @@ func TestVcRedeem(t *testing.T) {
 
 // TestVcRedeemVaultOffer drives the authorization_code offer flow
 // against the vault issuer end to end: max logs in and creates an offer
-// of natural_person_sd bound to alice — a pre-authorized offer is refused
-// — which alice's wallet fetches; alice then redeems it with vc redeem
-// --from-offer and a headless login as herself. That must store a freshly
-// issued credential for alice, remove the offer, and make alice current.
-// Offers the wallet already holds are cleared first.
+// of natural_person_sd bound to alice, which alice's wallet fetches;
+// alice then redeems it with vc redeem --from-offer and a headless login
+// as herself. That must store a freshly issued credential for alice,
+// remove the offer, and make alice current. Offers the wallet already
+// holds are cleared first.
 func TestVcRedeemVaultOffer(t *testing.T) {
 	iss := holder.IssuerVault
 
@@ -208,10 +210,6 @@ func TestVcRedeemVaultOffer(t *testing.T) {
 	create.Issuer = iss
 	create.CredentialConfigurationId = "natural_person_sd"
 	create.TargetUser = co.UserAlice
-	create.PreAuth = true
-	require.ErrorContains(t, create.Run(), "only authorization_code")
-
-	create.PreAuth = false
 	require.NoError(t, create.Run())
 
 	fetch := NewOfferGetOpts()
@@ -234,6 +232,73 @@ func TestVcRedeemVaultOffer(t *testing.T) {
 	require.Empty(t, conn.CredentialOffers)
 	require.NotEmpty(t, conn.Credentials["natural_person_sd_0000"])
 	require.NotNil(t, conn.Token)
+}
+
+// TestVcRedeemVaultPreAuthOffer drives the pre-authorized_code offer flow
+// against the vault issuer end to end, for each claims accessor: max
+// creates a pre-authorized offer bound to alice — of natural_person_sd
+// (kv) with a tx_code, of natural_person_jwt (entity) without — which
+// alice's wallet fetches and redeems with vc redeem --from-offer, no
+// login involved. That must store a freshly issued credential and an
+// anonymous session for alice, make her current, and remove the offer;
+// the stored session then fetches the credential again with vc get.
+func TestVcRedeemVaultPreAuthOffer(t *testing.T) {
+	iss := holder.IssuerVault
+
+	snapshot := oid4vci.TakeWalletSnapshot(t, iss)
+	defer func() { _ = snapshot.Restore() }()
+
+	for _, c := range []struct {
+		credConfigId string
+		txCode       bool
+	}{
+		{credConfigId: "natural_person_sd", txCode: true},
+		{credConfigId: "natural_person_jwt", txCode: false},
+	} {
+		t.Run(c.credConfigId, func(t *testing.T) {
+			clearOffers(t, iss)
+
+			key := NewKeyCreateOpts()
+			key.Issuer = iss
+			key.User = co.UserAlice
+			require.NoError(t, key.Run())
+
+			login := NewLoginOpts()
+			login.Issuer = iss
+			login.User = co.UserMax
+			login.Password = co.UserPassword
+			require.NoError(t, login.Run())
+
+			w, err := holder.NewWallet(iss, co.UserMax)
+			require.NoError(t, err)
+			offer, err := w.CreateOffer(c.credConfigId, co.UserAlice, true, c.txCode, protocol.OfferResponseUri)
+			require.NoError(t, err)
+			require.Equal(t, c.txCode, offer.TxCode != "")
+
+			fetch := NewOfferGetOpts()
+			fetch.Issuer = iss
+			require.NoError(t, fetch.Run())
+
+			redeem := NewVcRedeemOpts()
+			redeem.Issuer = iss
+			redeem.FromOffer = true
+			redeem.TxCode = offer.TxCode
+			require.NoError(t, redeem.Run())
+			requireCurrentUser(t, iss, co.UserAlice)
+
+			credentialIdentifier := c.credConfigId + "_0000"
+			conn := aliceConnection(t, iss)
+			require.Empty(t, conn.CredentialOffers)
+			require.NotEmpty(t, conn.Credentials[credentialIdentifier])
+			require.NotNil(t, conn.Token)
+			require.True(t, conn.Token.Anonymous)
+
+			get := NewVcGetOpts()
+			get.Issuer = iss
+			get.CredentialIdentifier = credentialIdentifier
+			require.NoError(t, get.Run())
+		})
+	}
 }
 
 // Private ---------------------------------------------------------------------------------------------------------------

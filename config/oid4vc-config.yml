@@ -14,13 +14,13 @@ CredentialConfigurations:
     Claims: [id, email, firstName, familyName]
     ClaimsMapper:
       Type: kv
-      Path: subjects
+      Path: subjects/{subject}/natural_person
   - Id: natural_person_jwt
     Format: jwt_vc_json
     Vct: NaturalPerson
     Claims: [id, email, firstName, familyName]
     ClaimsMapper:
-      Type: entity-metadata
+      Type: entity
 
 Scopes:
   - Name: natural_person

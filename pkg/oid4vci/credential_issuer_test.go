@@ -69,17 +69,17 @@ func TestAuthorizationDetails(t *testing.T) {
 	}, token.AuthorizationDetails)
 }
 
-// TestCreateCredentialOffer has max, who holds the offer-create
+// TestCreateCredentialOffer has max, who holds the credential-offer-create
 // permission, create an authorization_code offer for alice over HTTP, and
-// resolves it by its nonce — repeatedly, since resolving
-// doesn't consume the offer — expecting the offered configuration and an
+// resolves it by its nonce — repeatedly, since resolving doesn't consume
+// the offer — expecting the offered configuration and an
 // authorization_code grant carrying issuer_state.
 func TestCreateCredentialOffer(t *testing.T) {
 	oauth, err := NewOAuthClient()
 	require.NoError(t, err)
 	maxToken := loginAs(t, oauth, co.UserMax)
 
-	offerURI, err := oauth.CreateCredentialOffer(maxToken.AccessToken, "natural_person_sd", co.UserAlice)
+	offerURI, err := oauth.CreateCredentialOffer(maxToken.AccessToken, "natural_person_sd", co.UserAlice, false, false)
 	require.NoError(t, err)
 	require.Equal(t, testIssuer+"/credential-offer", offerURI.Issuer)
 	require.NotEmpty(t, offerURI.Nonce)
@@ -99,20 +99,21 @@ func TestCreateCredentialOffer(t *testing.T) {
 }
 
 // TestCreateCredentialOfferRejections confirms an offer isn't created for
-// a caller without the offer-create permission (alice), for a
-// pre-authorized_code grant, or for an unknown credential configuration.
+// a caller without the credential-offer-create permission (alice), with a
+// tx_code but no pre-authorized_code grant, or for an unknown credential
+// configuration.
 func TestCreateCredentialOfferRejections(t *testing.T) {
 	oauth, err := NewOAuthClient()
 	require.NoError(t, err)
 
 	aliceToken := loginAs(t, oauth, co.UserAlice)
-	_, err = oauth.CreateCredentialOffer(aliceToken.AccessToken, "natural_person_sd", co.UserAlice)
+	_, err = oauth.CreateCredentialOffer(aliceToken.AccessToken, "natural_person_sd", co.UserAlice, false, false)
 	require.ErrorContains(t, err, "403")
 
 	maxToken := loginAs(t, oauth, co.UserMax)
-	_, err = authServer.CreateCredentialOffer(maxToken.AccessToken, "natural_person_sd", co.UserAlice, true, false)
-	require.ErrorContains(t, err, "only authorization_code")
-	_, err = oauth.CreateCredentialOffer(maxToken.AccessToken, "unknown", co.UserAlice)
+	_, err = oauth.CreateCredentialOffer(maxToken.AccessToken, "natural_person_sd", co.UserAlice, false, true)
+	require.ErrorContains(t, err, "a tx_code requires a pre-authorized offer")
+	_, err = oauth.CreateCredentialOffer(maxToken.AccessToken, "unknown", co.UserAlice, false, false)
 	require.ErrorContains(t, err, "not found")
 }
 
@@ -126,7 +127,7 @@ func TestCredentialOfferRedemption(t *testing.T) {
 	require.NoError(t, err)
 	maxToken := loginAs(t, oauth, co.UserMax)
 
-	offerURI, err := oauth.CreateCredentialOffer(maxToken.AccessToken, "natural_person_jwt", co.UserAlice)
+	offerURI, err := oauth.CreateCredentialOffer(maxToken.AccessToken, "natural_person_jwt", co.UserAlice, false, false)
 	require.NoError(t, err)
 	offer, err := oauth.FetchCredentialOffer(offerURI.Nonce)
 	require.NoError(t, err)
@@ -183,6 +184,108 @@ func TestOAuthAuthorization(t *testing.T) {
 	}
 }
 
+// TestPreAuthorizedCodeRedemption has max create a pre-authorized_code
+// offer of natural_person_sd (kv claims accessor) for alice, requiring a
+// tx_code, and redeems it anonymously, as a wallet without a registered
+// client would: the offer carries only the pre-authorized grant and a
+// tx_code description; a missing or wrong tx_code is rejected without
+// burning the code; the right one yields tokens — but no id_token —
+// granting only the offered credential, which issues with a key proof
+// carrying no iss, but not with one carrying an iss. The code redeems
+// once.
+func TestPreAuthorizedCodeRedemption(t *testing.T) {
+	cfg, err := co.GetAppConfig()
+	require.NoError(t, err)
+	oauth, err := NewOAuthClient()
+	require.NoError(t, err)
+	maxToken := loginAs(t, oauth, co.UserMax)
+
+	offerURI, err := oauth.CreateCredentialOffer(maxToken.AccessToken, "natural_person_sd", co.UserAlice, true, true)
+	require.NoError(t, err)
+	require.Len(t, offerURI.TxCode, txCodeLength)
+	offer, err := oauth.FetchCredentialOffer(offerURI.Nonce)
+	require.NoError(t, err)
+	require.Nil(t, offer.Grants.AuthorizationCode)
+	grant := offer.Grants.PreAuthorizedCode
+	require.NotNil(t, grant)
+	require.Equal(t, txCodeLength, grant.TxCode.Length)
+
+	anonymous, err := NewOAuthClient()
+	require.NoError(t, err)
+	anonymous.WithClientId("")
+	_, err = anonymous.ExchangePreAuthorizedCode(grant.PreAuthorizedCode, "")
+	require.ErrorContains(t, err, "invalid tx_code")
+	_, err = anonymous.ExchangePreAuthorizedCode(grant.PreAuthorizedCode, "WRONG0")
+	require.ErrorContains(t, err, "invalid tx_code")
+
+	token, err := anonymous.ExchangePreAuthorizedCode(grant.PreAuthorizedCode, offerURI.TxCode)
+	require.NoError(t, err)
+	require.Empty(t, token.IdToken)
+	require.NotEmpty(t, token.RefreshToken)
+	require.Equal(t, []protocol.AuthorizationDetail{
+		protocol.NewAuthorizationDetail(protocol.AuthorizationDetailTypeOpenIdCredential, "natural_person_sd", []string{"natural_person_sd_0000"}),
+	}, token.AuthorizationDetails)
+
+	_, holderKey, err := generator.NewSigningKey(jose.ES256, 0)
+	require.NoError(t, err)
+	nonce, err := oauth.FetchNonce()
+	require.NoError(t, err)
+	_, err = oauth.FetchCredential(token.AccessToken, "natural_person_sd_0000", buildTestKeyProof(t, holderKey, cfg.OidcClient, testIssuer, nonce))
+	require.Error(t, err)
+	nonce, err = oauth.FetchNonce()
+	require.NoError(t, err)
+	_, err = oauth.FetchCredential(token.AccessToken, "natural_person_jwt_0000", buildTestKeyProof(t, holderKey, "", testIssuer, nonce))
+	require.Error(t, err)
+	nonce, err = oauth.FetchNonce()
+	require.NoError(t, err)
+	vc, err := oauth.FetchCredential(token.AccessToken, "natural_person_sd_0000", buildTestKeyProof(t, holderKey, "", testIssuer, nonce))
+	require.NoError(t, err)
+	require.NotEmpty(t, vc)
+
+	_, err = anonymous.ExchangePreAuthorizedCode(grant.PreAuthorizedCode, offerURI.TxCode)
+	require.Error(t, err)
+}
+
+// TestPreAuthorizedCodeWithClient has max create a pre-authorized_code
+// offer of natural_person_jwt (entity claims accessor) for alice, without
+// a tx_code, and redeems it as the registered client: the session is bound
+// to the client, so the credential issues with a key proof naming it, and
+// the minted token can read alice's entity metadata.
+func TestPreAuthorizedCodeWithClient(t *testing.T) {
+	cfg, err := co.GetAppConfig()
+	require.NoError(t, err)
+	oauth, err := NewOAuthClient()
+	require.NoError(t, err)
+	maxToken := loginAs(t, oauth, co.UserMax)
+
+	offerURI, err := oauth.CreateCredentialOffer(maxToken.AccessToken, "natural_person_jwt", co.UserAlice, true, false)
+	require.NoError(t, err)
+	require.Empty(t, offerURI.TxCode)
+	offer, err := oauth.FetchCredentialOffer(offerURI.Nonce)
+	require.NoError(t, err)
+	require.Nil(t, offer.Grants.PreAuthorizedCode.TxCode)
+
+	token, err := oauth.ExchangePreAuthorizedCode(offer.Grants.PreAuthorizedCode.PreAuthorizedCode, "")
+	require.NoError(t, err)
+
+	_, holderKey, err := generator.NewSigningKey(jose.ES256, 0)
+	require.NoError(t, err)
+	nonce, err := oauth.FetchNonce()
+	require.NoError(t, err)
+	vc, err := oauth.FetchCredential(token.AccessToken, "natural_person_jwt_0000", buildTestKeyProof(t, holderKey, cfg.OidcClient, testIssuer, nonce))
+	require.NoError(t, err)
+
+	parts := strings.Split(vc, ".")
+	require.Len(t, parts, 3)
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	require.NoError(t, err)
+	var claims map[string]any
+	require.NoError(t, json.Unmarshal(payload, &claims))
+	subject := claims["vc"].(map[string]any)["credentialSubject"].(map[string]any)
+	require.Equal(t, "Alice", subject["firstName"])
+	require.Equal(t, "alice@email.com", subject["email"])
+}
+
 // TestRefreshAccessToken drives the refresh_token grant end to end over
 // real HTTP: redeeming a valid refresh token returns a working new access
 // token and a rotated refresh token carrying forward the same
@@ -226,18 +329,18 @@ func TestLogout(t *testing.T) {
 	token, err := oauth.ExchangeCode(code)
 	require.NoError(t, err)
 
-	_, err = authServer.ReadSubjectsKeyValueClaims(token.AccessToken)
+	_, err = authServer.ReadSubjectsEntityClaims(token.AccessToken)
 	require.NoError(t, err)
 
 	require.NoError(t, authServer.Logout(token.AccessToken))
 
-	_, err = authServer.ReadSubjectsKeyValueClaims(token.AccessToken)
+	_, err = authServer.ReadSubjectsEntityClaims(token.AccessToken)
 	require.Error(t, err)
 }
 
 // TestSubjectClaims reads alice's claim values through each claims mapper
-// type with her own Vault token — the kv mapper from her subjects record,
-// the entity-metadata mapper from her Identity entity — both carrying her
+// type with her own Vault token — the kv mapper from her natural_person
+// record, the entity mapper from her Identity entity — both carrying her
 // id, names, and email.
 func TestSubjectClaims(t *testing.T) {
 	aliceToken, err := vault.UserpassLogin(co.UserAlice, co.UserPassword)
@@ -245,8 +348,8 @@ func TestSubjectClaims(t *testing.T) {
 	session := NewSession(co.UserAlice, aliceToken, "client", "redirect", "", time.Minute)
 
 	for _, mapper := range []co.ClaimsMapperConfig{
-		{Type: co.ClaimsMapperKv, Path: vault.SecretsPathSubjects},
-		{Type: co.ClaimsMapperEntityMetadata},
+		{Type: co.ClaimsMapperKv, Path: "subjects/{subject}/natural_person"},
+		{Type: co.ClaimsMapperEntity},
 	} {
 		t.Run(mapper.Type, func(t *testing.T) {
 			claims, err := authServer.subjectClaims(session, co.CredentialConfig{Id: "natural_person_sd", ClaimsMapper: mapper})
@@ -260,10 +363,9 @@ func TestSubjectClaims(t *testing.T) {
 }
 
 // TestUserInfoClaims resolves an access token back to Alice's claims,
-// sourced from Vault KV — not Vault's identity entity metadata, which is
-// all Vault's own OIDC scope templates could ever reach (see issue #17) —
-// plus her username as sub, and as preferred_username only when the
-// token's scope includes "profile".
+// sourced from her Vault Identity entity metadata, plus her username as
+// sub, and as preferred_username only when the token's scope includes
+// "profile".
 func TestUserInfoClaims(t *testing.T) {
 	for _, scope := range []string{"openid", "openid profile"} {
 		t.Run(scope, func(t *testing.T) {
@@ -473,28 +575,6 @@ func TestVerifyKeyProofRejectsInvalidProofs(t *testing.T) {
 	proof = buildTestKeyProof(t, holderKey, "wrong-client", testIssuer, nonce)
 	_, err = authServer.VerifyKeyProof(cfg.OidcClient, proof)
 	require.Error(t, err)
-}
-
-// TestKeyValueDataAccess resolves an oauth-proxy access token back to
-// Alice's own KV claims via ReadSubjectsKeyValueClaims — the same vault
-// path pkg/vault's TestKeyValueDataAccess reaches with a native Vault
-// token, just translated through the proxy first, and called directly
-// rather than through the /userinfo endpoint TestUserInfoClaims exercises.
-func TestKeyValueDataAccess(t *testing.T) {
-	oauth, err := NewOAuthClient()
-	require.NoError(t, err)
-
-	code, err := oauth.Authorize(co.UserAlice, co.UserPassword)
-	require.NoError(t, err)
-	token, err := oauth.ExchangeCode(code)
-	require.NoError(t, err)
-
-	claims, err := authServer.ReadSubjectsKeyValueClaims(token.AccessToken)
-	require.NoError(t, err)
-	require.Equal(t, co.UserAlice, claims["id"])
-	require.Equal(t, "Alice", claims["firstName"])
-	require.Equal(t, "Wonderland", claims["familyName"])
-	require.Equal(t, "alice@email.com", claims["email"])
 }
 
 // Private ---------------------------------------------------------------------------------------------------------------

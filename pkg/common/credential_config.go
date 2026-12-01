@@ -3,9 +3,13 @@ package common
 // ClaimsMapperConfig.Type values naming where a credential configuration's
 // claim values come from.
 const (
-	ClaimsMapperEntityMetadata = "entity-metadata"
-	ClaimsMapperKv             = "kv"
+	ClaimsMapperEntity = "entity"
+	ClaimsMapperKv     = "kv"
 )
+
+// ClaimsMapperSubject is the placeholder a kv claims mapper's Path names
+// the credential subject's username with.
+const ClaimsMapperSubject = "{subject}"
 
 // CredentialConfig ============================================================================================================
 
@@ -24,10 +28,11 @@ type CredentialConfig struct {
 // ClaimsMapperConfig ==========================================================================================================
 
 // ClaimsMapperConfig names where a credential configuration's claim values
-// come from, read at issuance with the credential subject's own Vault
-// token: ClaimsMapperKv reads the subject's KV record at
-// secret/<Path>/<subject>; ClaimsMapperEntityMetadata reads the subject's
-// Vault Identity entity metadata.
+// come from, read at issuance with a Vault token for the credential
+// subject: ClaimsMapperKv reads the KV record at secret/<Path>, with Path's
+// ClaimsMapperSubject placeholder replaced by the subject's username (e.g.
+// subjects/{subject}/natural_person); ClaimsMapperEntity reads the
+// subject's Vault Identity entity metadata.
 type ClaimsMapperConfig struct {
 	Type string
 	Path string

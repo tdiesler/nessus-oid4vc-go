@@ -2,6 +2,7 @@ package vault
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	co "github.com/tdiesler/nessus-oid4vc-go/pkg/common"
@@ -34,17 +35,17 @@ func TestEntityDataAccess(t *testing.T) {
 	require.Equal(t, "alice@email.com", entity.Metadata["email"])
 }
 
-// TestKeyValueDataAccess reads Alice's own claims from Vault KV v2
-// (secret/data/subjects/alice), authenticated as her own login token per
-// the subject-self policy — the generic KV path ReadSubjectsKeyValueClaims
-// wraps, as opposed to TestEntityDataAccess's Identity-system data.
+// TestKeyValueDataAccess reads Alice's own natural_person claims from Vault
+// KV v2 (secret/data/subjects/alice/natural_person), authenticated as her
+// own login token per the kv-mapper-self policy — as opposed to
+// TestEntityDataAccess's Identity-system data.
 func TestKeyValueDataAccess(t *testing.T) {
 
 	tokAlice, err := UserpassLogin(co.UserAlice, co.UserPassword)
 	require.NoError(t, err)
 
 	// Read Alice's KV claims, authenticated as her own token.
-	claims, err := NewKeyValueAccessor().ReadSubjectsKeyValueClaims(tokAlice, co.UserAlice)
+	claims, err := NewKeyValueAccessor().ReadKeyValueClaims(tokAlice, "subjects/"+co.UserAlice+"/natural_person")
 	require.NoError(t, err)
 	require.Equal(t, "Alice", claims["firstName"])
 	require.Equal(t, "Wonderland", claims["familyName"])
@@ -69,4 +70,35 @@ func TestOfferPermission(t *testing.T) {
 	capabilities, err = authorization.Capabilities(aliceToken, path)
 	require.NoError(t, err)
 	require.NotContains(t, capabilities, "create")
+}
+
+// TestPreAuthorizedCodeMinting has max, who holds preauth-code-create but
+// no access to alice's claims, mint a pre-authorized code for alice's
+// natural_person kv record: its unwrapped token reads that record and
+// nothing else — not her entity — and the code unwraps once. The
+// preauth-code role refuses policies other than the claims mapper ones.
+func TestPreAuthorizedCodeMinting(t *testing.T) {
+	authorization := NewAuthorizationAccessor()
+	kv := NewKeyValueAccessor()
+	alicePath := "subjects/" + co.UserAlice + "/natural_person"
+
+	maxToken, err := UserpassLogin(co.UserMax, co.UserPassword)
+	require.NoError(t, err)
+	_, err = kv.ReadKeyValueClaims(maxToken, alicePath)
+	require.Error(t, err)
+
+	code, err := authorization.MintPreAuthorizedCode(maxToken, "kv-mapper-alice-natural_person", time.Minute)
+	require.NoError(t, err)
+	minted, err := authorization.UnwrapPreAuthorizedCode(code)
+	require.NoError(t, err)
+	claims, err := kv.ReadKeyValueClaims(minted, alicePath)
+	require.NoError(t, err)
+	require.Equal(t, "Alice", claims["firstName"])
+	_, err = NewEntityAccessor().Entity(minted, co.UserAlice)
+	require.Error(t, err)
+	_, err = authorization.UnwrapPreAuthorizedCode(code)
+	require.Error(t, err)
+
+	_, err = authorization.MintPreAuthorizedCode(maxToken, "credential-offer-create", time.Minute)
+	require.Error(t, err)
 }

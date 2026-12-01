@@ -13,7 +13,8 @@ import (
 )
 
 // NewMux builds this authorization server's HTTP route table: discovery,
-// /authorize and /token (the Authorization Code and refresh_token grants),
+// /authorize and /token (the Authorization Code, refresh_token, and
+// pre-authorized_code grants),
 // /userinfo, /revoke, the JWKS document /token's id_tokens verify
 // against, and credential offer creation and resolution. This file holds every HTTP-specific concern (routes,
 // request/response encoding), kept separate from CredentialIssuer's own
@@ -246,6 +247,8 @@ func handleToken(ci *CredentialIssuer) http.HandlerFunc {
 			token, err = ci.ExchangeCode(r.FormValue("code"), r.FormValue("client_id"), r.FormValue("redirect_uri"))
 		case "refresh_token":
 			token, err = ci.RefreshAccessToken(r.FormValue("refresh_token"), r.FormValue("client_id"))
+		case protocol.GrantTypePreAuthorizedCode:
+			token, err = ci.ExchangePreAuthorizedCode(r.FormValue("pre-authorized_code"), r.FormValue("tx_code"), r.FormValue("client_id"))
 		default:
 			err = fmt.Errorf("unsupported grant_type %q", grantType)
 		}

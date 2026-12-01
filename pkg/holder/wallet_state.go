@@ -305,11 +305,15 @@ func NewHeld[T any](username string, value T) Held[T] {
 
 // Token is the OAuth 2.0 token material obtained for a Connection: the
 // bearer access token used at protected endpoints, the refresh token used
-// to renew it, and when the access token expires.
+// to renew it, and when the access token expires. Anonymous marks a
+// session obtained without a client_id (a pre-authorized_code grant's
+// anonymous access, OID4VCI §6.1): it's refreshed without client_id too,
+// and its key proofs carry no iss (OID4VCI Appendix F.1).
 type Token struct {
 	AccessToken  string    `json:"accessToken,omitempty"`
 	RefreshToken string    `json:"refreshToken,omitempty"`
 	ExpiresAt    time.Time `json:"expiresAt"`
+	Anonymous    bool      `json:"anonymous,omitempty"`
 }
 
 // NewToken constructs a Token that expires at expiresAt.

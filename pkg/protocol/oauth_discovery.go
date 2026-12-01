@@ -17,6 +17,11 @@ type AuthorizationServerMetadata struct {
 	ScopesSupported        []string `json:"scopes_supported,omitempty"`
 	ResponseTypesSupported []string `json:"response_types_supported,omitempty"`
 	GrantTypesSupported    []string `json:"grant_types_supported,omitempty"`
+
+	// PreAuthorizedGrantAnonymousAccessSupported reports whether the token
+	// endpoint accepts a pre-authorized_code Token Request without
+	// client_id (OID4VCI §12.3).
+	PreAuthorizedGrantAnonymousAccessSupported bool `json:"pre-authorized_grant_anonymous_access_supported,omitempty"`
 }
 
 // NewAuthorizationServerMetadata constructs an AuthorizationServerMetadata
@@ -33,6 +38,13 @@ func NewAuthorizationServerMetadata(issuer, authorizationEndpoint, tokenEndpoint
 // WithGrantTypesSupported sets m's grant_types_supported. Returns m.
 func (m *AuthorizationServerMetadata) WithGrantTypesSupported(grantTypes ...string) *AuthorizationServerMetadata {
 	m.GrantTypesSupported = grantTypes
+	return m
+}
+
+// WithPreAuthorizedGrantAnonymousAccessSupported sets m's
+// pre-authorized_grant_anonymous_access_supported. Returns m.
+func (m *AuthorizationServerMetadata) WithPreAuthorizedGrantAnonymousAccessSupported(supported bool) *AuthorizationServerMetadata {
+	m.PreAuthorizedGrantAnonymousAccessSupported = supported
 	return m
 }
 

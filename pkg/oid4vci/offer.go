@@ -1,10 +1,12 @@
 package oid4vci
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
 	"fmt"
+	"math/big"
 	"strings"
 	"sync"
 	"time"
@@ -15,6 +17,9 @@ import (
 // offerLookupKeySeparator separates a lookup key's secret part from the
 // offer id it embeds; base64url secrets never contain it.
 const offerLookupKeySeparator = ":"
+
+// txCodeLength is the length of a generated transaction code.
+const txCodeLength = 6
 
 // OfferState ==============================================================================================================
 
@@ -255,6 +260,23 @@ func newOfferLookupKey(offerId string) (string, error) {
 		return "", err
 	}
 	return secret + offerLookupKeySeparator + offerId, nil
+}
+
+// newTxCode returns a fresh transaction code (OID4VCI §4.1.1): txCodeLength
+// random characters from Crockford's base32 alphabet, which leaves out the
+// look-alikes I, L, O, and U.
+func newTxCode() (string, error) {
+	const alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+	code := make([]byte, txCodeLength)
+	for i := range code {
+		n, err := rand.Int(rand.Reader, big.NewInt(int64(len(alphabet))))
+		if err != nil {
+			return "", fmt.Errorf("generate tx_code: %w", err)
+		}
+		code[i] = alphabet[n.Int64()]
+	}
+	return string(code), nil
 }
 
 // preAuthorizedCodeHash returns code's hex-encoded SHA-256 hash, the

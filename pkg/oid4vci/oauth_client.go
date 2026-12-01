@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/go-jose/go-jose/v4"
@@ -57,6 +58,13 @@ func NewOAuthClient() (*OAuthClient, error) {
 	return &client, nil
 }
 
+// WithClientId sets the client_id c identifies itself with; empty makes
+// ExchangePreAuthorizedCode anonymous. Returns c.
+func (c *OAuthClient) WithClientId(clientId string) *OAuthClient {
+	c.clientId = clientId
+	return c
+}
+
 // WithIssuerState sets the issuer_state (OID4VCI §5.1.3) c.Authorize
 // passes, binding the authorization to the credential offer carrying it.
 func (c *OAuthClient) WithIssuerState(issuerState string) *OAuthClient {
@@ -104,12 +112,16 @@ func (c *OAuthClient) Authorize(username, password string) (string, error) {
 }
 
 // CreateCredentialOffer asks the issuer's create-credential-offer endpoint,
-// authenticated with accessToken, for an authorization_code grant offer
-// of credentialConfigurationId for targetUser.
-func (c *OAuthClient) CreateCredentialOffer(accessToken, credentialConfigurationId, targetUser string) (*protocol.CredentialOfferURI, error) {
+// authenticated with accessToken, for an offer of credentialConfigurationId
+// for targetUser: a pre-authorized_code grant offer with preAuth —
+// requiring a transaction code with txCode — or an authorization_code
+// grant offer otherwise.
+func (c *OAuthClient) CreateCredentialOffer(accessToken, credentialConfigurationId, targetUser string, preAuth, txCode bool) (*protocol.CredentialOfferURI, error) {
 	req := co.NewHttpGetRequest(c.baseUrl+"/protocol/oid4vc/create-credential-offer").
 		WithParam("credential_configuration_id", credentialConfigurationId).
-		WithParam("target_user", targetUser)
+		WithParam("target_user", targetUser).
+		WithParam("pre_authorized", strconv.FormatBool(preAuth)).
+		WithParam("tx_code", strconv.FormatBool(txCode))
 	req.WithBearerAuth(accessToken)
 
 	offer, err := req.Fetch[protocol.CredentialOfferURI](c.httpClient)
@@ -149,6 +161,30 @@ func (c *OAuthClient) ExchangeCode(code string) (*protocol.TokenResponse, error)
 	var token protocol.TokenResponse
 	if err := json.Unmarshal(body, &token); err != nil {
 		return nil, fmt.Errorf("exchange code: decode response: %w", err)
+	}
+	return &token, nil
+}
+
+// ExchangePreAuthorizedCode redeems a credential offer's pre-authorized
+// code at /token (OID4VCI §6.1), with txCode when non-empty, identifying
+// itself as c.clientId — or anonymously, without client_id, when that's
+// empty.
+func (c *OAuthClient) ExchangePreAuthorizedCode(code, txCode string) (*protocol.TokenResponse, error) {
+	form := url.Values{
+		"grant_type":          {protocol.GrantTypePreAuthorizedCode},
+		"pre-authorized_code": {code},
+	}
+	if txCode != "" {
+		form.Set("tx_code", txCode)
+	}
+	if c.clientId != "" {
+		form.Set("client_id", c.clientId)
+	}
+
+	req := co.HttpPostRequest{Endpoint: c.baseUrl + "/token"}
+	token, err := req.Post[protocol.TokenResponse](c.httpClient, form)
+	if err != nil {
+		return nil, fmt.Errorf("exchange pre-authorized code: %w", err)
 	}
 	return &token, nil
 }

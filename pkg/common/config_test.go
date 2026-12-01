@@ -18,8 +18,8 @@ func TestAppConfigLoading(t *testing.T) {
 
 	claims := []string{"id", "email", "firstName", "familyName"}
 	require.Equal(t, []CredentialConfig{
-		{Id: "natural_person_sd", Format: "dc+sd-jwt", Vct: "NaturalPerson", Claims: claims, ClaimsMapper: ClaimsMapperConfig{Type: ClaimsMapperKv, Path: "subjects"}},
-		{Id: "natural_person_jwt", Format: "jwt_vc_json", Vct: "NaturalPerson", Claims: claims, ClaimsMapper: ClaimsMapperConfig{Type: ClaimsMapperEntityMetadata}},
+		{Id: "natural_person_sd", Format: "dc+sd-jwt", Vct: "NaturalPerson", Claims: claims, ClaimsMapper: ClaimsMapperConfig{Type: ClaimsMapperKv, Path: "subjects/{subject}/natural_person"}},
+		{Id: "natural_person_jwt", Format: "jwt_vc_json", Vct: "NaturalPerson", Claims: claims, ClaimsMapper: ClaimsMapperConfig{Type: ClaimsMapperEntity}},
 	}, cfg.CredentialConfigurations)
 	require.Equal(t, []ScopeConfig{
 		{Name: "natural_person", CredentialConfigurationIds: []string{"natural_person_sd", "natural_person_jwt"}},
@@ -27,7 +27,7 @@ func TestAppConfigLoading(t *testing.T) {
 }
 
 func TestValidateCredentialConfigurations(t *testing.T) {
-	kvMapper := ClaimsMapperConfig{Type: ClaimsMapperKv, Path: "subjects"}
+	kvMapper := ClaimsMapperConfig{Type: ClaimsMapperKv, Path: "subjects/{subject}/natural_person"}
 	validConfig := CredentialConfig{Id: "natural_person_sd", Format: "dc+sd-jwt", Vct: "NaturalPerson", ClaimsMapper: kvMapper}
 
 	cases := []struct {
@@ -53,9 +53,9 @@ func TestValidateCredentialConfigurations(t *testing.T) {
 			wantError: "format is required",
 		},
 		{
-			name: "entity-metadata claims mapper",
+			name: "entity claims mapper",
 			cfg: AppConfig{CredentialConfigurations: []CredentialConfig{
-				{Id: "x", Format: "dc+sd-jwt", Vct: "X", ClaimsMapper: ClaimsMapperConfig{Type: ClaimsMapperEntityMetadata}},
+				{Id: "x", Format: "dc+sd-jwt", Vct: "X", ClaimsMapper: ClaimsMapperConfig{Type: ClaimsMapperEntity}},
 			}},
 		},
 		{
@@ -66,12 +66,12 @@ func TestValidateCredentialConfigurations(t *testing.T) {
 		{
 			name:      "kv claims mapper without path",
 			cfg:       AppConfig{CredentialConfigurations: []CredentialConfig{{Id: "x", Format: "dc+sd-jwt", Vct: "X", ClaimsMapper: ClaimsMapperConfig{Type: ClaimsMapperKv}}}},
-			wantError: `claims mapper "kv" requires a path`,
+			wantError: `claims mapper "kv" requires a path containing {subject}`,
 		},
 		{
-			name:      "entity-metadata claims mapper with path",
-			cfg:       AppConfig{CredentialConfigurations: []CredentialConfig{{Id: "x", Format: "dc+sd-jwt", Vct: "X", ClaimsMapper: ClaimsMapperConfig{Type: ClaimsMapperEntityMetadata, Path: "subjects"}}}},
-			wantError: `claims mapper "entity-metadata" takes no path`,
+			name:      "entity claims mapper with path",
+			cfg:       AppConfig{CredentialConfigurations: []CredentialConfig{{Id: "x", Format: "dc+sd-jwt", Vct: "X", ClaimsMapper: ClaimsMapperConfig{Type: ClaimsMapperEntity, Path: "subjects"}}}},
+			wantError: `claims mapper "entity" takes no path`,
 		},
 		{
 			name: "duplicate scope name",

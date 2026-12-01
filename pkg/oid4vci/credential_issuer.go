@@ -2,6 +2,7 @@ package oid4vci
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"net"
@@ -202,24 +203,30 @@ func (ci *CredentialIssuer) CompleteLogin(clientId, redirectUri, scope, issuerSt
 	return ci.sessions.IssueCode(session)
 }
 
-// CreateCredentialOffer creates an authorization_code grant credential
-// offer of credentialConfigurationId for targetUser, on behalf of
-// accessToken's holder, and returns its reference: the offer is fetchable
-// at the returned CredentialOfferURI's OfferURI (see ResolveCredentialOffer)
-// until it's redeemed or expires. Vault decides whether the caller may
-// create it: the caller's own Vault token must hold "create" on
-// vault.OfferPermissionPath(targetUser, credentialConfigurationId). Only
-// authorization_code offers are supported, so preAuth and txCode are
-// rejected.
+// CreateCredentialOffer creates a credential offer of
+// credentialConfigurationId for targetUser, on behalf of accessToken's
+// holder, and returns its reference: the offer is fetchable at the
+// returned CredentialOfferURI's OfferURI (see ResolveCredentialOffer) until
+// it's redeemed or expires. Vault decides whether the caller may create it:
+// the caller's own Vault token must hold "create" on
+// vault.OfferPermissionPath(targetUser, credentialConfigurationId). Without
+// preAuth, the offer carries an authorization_code grant. With preAuth, it
+// carries a pre-authorized_code grant instead: the code is a token minted
+// with the caller's Vault token (see vault.MintPreAuthorizedCode), carrying
+// only the policy the configuration's claims accessor needs to read
+// targetUser's claims; with txCode, redeeming it also requires a generated
+// transaction code, returned in the CredentialOfferURI's TxCode for
+// delivery out of band.
 func (ci *CredentialIssuer) CreateCredentialOffer(accessToken, credentialConfigurationId, targetUser string, preAuth, txCode bool) (*protocol.CredentialOfferURI, error) {
 	session, err := ci.sessions.Session(accessToken)
 	if err != nil {
 		return nil, err
 	}
-	if preAuth || txCode {
-		return nil, fmt.Errorf("only authorization_code credential offers are supported")
+	if txCode && !preAuth {
+		return nil, fmt.Errorf("a tx_code requires a pre-authorized offer")
 	}
-	if _, ok := ci.cfg.CredentialConfigurationById(credentialConfigurationId); !ok {
+	config, ok := ci.cfg.CredentialConfigurationById(credentialConfigurationId)
+	if !ok {
 		return nil, fmt.Errorf("credential configuration %q not found", credentialConfigurationId)
 	}
 	if targetUser == "" {
@@ -236,16 +243,22 @@ func (ci *CredentialIssuer) CreateCredentialOffer(accessToken, credentialConfigu
 		return nil, fmt.Errorf("%w: %q for %q", errOfferNotPermitted, credentialConfigurationId, targetUser)
 	}
 
-	// Create and store the offer
+	// Create the offer with its grant
 	offer, err := NewOfferState(ci.Issuer, []string{credentialConfigurationId}, targetUser, session.Subject, offerTTL)
 	if err != nil {
 		return nil, err
 	}
-	offer.WithAuthorizationCodeGrant().
-		WithAuthorizationDetails(NewAuthorizationDetails([]string{credentialConfigurationId}))
+	offer.WithAuthorizationDetails(NewAuthorizationDetails([]string{credentialConfigurationId}))
+	if !preAuth {
+		offer.WithAuthorizationCodeGrant()
+	} else if err := ci.withPreAuthorizedCodeGrant(offer, session, config, txCode); err != nil {
+		return nil, err
+	}
 	ci.offers.Put(offer)
 
-	return protocol.NewCredentialOfferURI(ci.Issuer+"/credential-offer", offer.Nonce), nil
+	offerURI := protocol.NewCredentialOfferURI(ci.Issuer+"/credential-offer", offer.Nonce)
+	offerURI.TxCode = offer.TxCode
+	return offerURI, nil
 }
 
 // ExchangeCode redeems code for an access token and a signed id_token,
@@ -283,6 +296,40 @@ func (ci *CredentialIssuer) ExchangeCode(code, clientId, redirectUri string) (*p
 		authorizationDetails = offer.AuthorizationDetails
 	}
 	return ci.issueTokens(session.Subject, session.VaultToken, clientId, redirectUri, session.Scope, authorizationDetails)
+}
+
+// ExchangePreAuthorizedCode redeems code, a credential offer's
+// pre-authorized code, for an access token (OID4VCI §6.1) for the offer's
+// target user, granting the offer's authorization_details — no login
+// involved. The offer's transaction code, if it has one, must match txCode;
+// it's checked before anything is consumed, so a wrong one doesn't burn
+// the code. The offer is then redeemed once, and the code unwrapped into
+// the Vault token minted for it, which backs the session. clientId is
+// optional — the issuer supports anonymous access — but must name a
+// registered client when given, binding the session to it.
+func (ci *CredentialIssuer) ExchangePreAuthorizedCode(code, txCode, clientId string) (*protocol.TokenResponse, error) {
+	if _, ok := ci.clients[clientId]; clientId != "" && !ok {
+		return nil, fmt.Errorf("unknown client %q", clientId)
+	}
+
+	offer, err := ci.offers.ByPreAuthorizedCode(code)
+	if err != nil {
+		return nil, err
+	}
+	if offer.TxCode != "" && subtle.ConstantTimeCompare([]byte(txCode), []byte(offer.TxCode)) != 1 {
+		return nil, fmt.Errorf("invalid tx_code")
+	}
+
+	// Redeem the offer and its code
+	if _, err := ci.offers.Take(offer.OfferId); err != nil {
+		return nil, err
+	}
+	vaultToken, err := vault.NewAuthorizationAccessor().UnwrapPreAuthorizedCode(code)
+	if err != nil {
+		return nil, err
+	}
+
+	return ci.issueTokens(offer.TargetUser, vaultToken, clientId, "", "", offer.AuthorizationDetails)
 }
 
 // IssueCredential is the Credential Endpoint's core logic: it resolves
@@ -389,25 +436,13 @@ func (ci *CredentialIssuer) RefreshAccessToken(refreshToken, clientId string) (*
 
 // ReadSubjectsEntityClaims resolves accessToken back to the Vault token it
 // was issued alongside, and reads the holder's own Identity entity
-// properties — Vault's Identity-system data, as opposed to
-// ReadSubjectsKeyValueClaims' KV-sourced data.
+// properties.
 func (ci *CredentialIssuer) ReadSubjectsEntityClaims(accessToken string) (*vault.Entity, error) {
 	session, err := ci.sessions.Session(accessToken)
 	if err != nil {
 		return nil, err
 	}
 	return vault.NewEntityAccessor().Entity(session.VaultToken, session.Subject)
-}
-
-// ReadSubjectsKeyValueClaims resolves accessToken back to the Vault token it
-// was issued alongside, and reads the holder's own claims straight from
-// Vault KV.
-func (ci *CredentialIssuer) ReadSubjectsKeyValueClaims(accessToken string) (map[string]any, error) {
-	session, err := ci.sessions.Session(accessToken)
-	if err != nil {
-		return nil, err
-	}
-	return vault.NewKeyValueAccessor().ReadSubjectsKeyValueClaims(session.VaultToken, session.Subject)
 }
 
 // ResolveCredentialOffer returns the Credential Offer (OID4VCI §4.1.1)
@@ -422,21 +457,22 @@ func (ci *CredentialIssuer) ResolveCredentialOffer(nonce string) (*protocol.Cred
 }
 
 // UserInfo returns the UserInfo claims (OIDC Core §5.3) for accessToken's
-// holder: their own claims from Vault KV, plus sub and — when
+// holder: their Vault Identity entity metadata, plus sub and — when
 // accessToken's scope includes "profile" — preferred_username, both the
-// holder's username, overriding any same-named KV claim.
+// holder's username, overriding any same-named metadata.
 func (ci *CredentialIssuer) UserInfo(accessToken string) (map[string]any, error) {
 	session, err := ci.sessions.Session(accessToken)
 	if err != nil {
 		return nil, err
 	}
 
-	claims, err := vault.NewKeyValueAccessor().ReadSubjectsKeyValueClaims(session.VaultToken, session.Subject)
+	entity, err := vault.NewEntityAccessor().Entity(session.VaultToken, session.Subject)
 	if err != nil {
 		return nil, err
 	}
-	if claims == nil {
-		claims = map[string]any{}
+	claims := make(map[string]any, len(entity.Metadata)+2)
+	for name, value := range entity.Metadata {
+		claims[name] = value
 	}
 
 	claims["sub"] = session.Subject
@@ -460,8 +496,10 @@ func (ci *CredentialIssuer) ValidateAuthorizationRequest(clientId, redirectUri, 
 
 // VerifyKeyProof verifies proofJwt — a holder's self-signed OID4VCI
 // key-proof JWT (§8.2.1.1), embedding its own public key in its header —
-// was issued by clientId for ci's issuer identity, and consumes the nonce
-// it names (single-use, anti-replay). Returns the public key the holder
+// was issued by clientId for ci's issuer identity — with no iss at all for
+// an anonymous session (empty clientId; OID4VCI Appendix F.1) — and
+// consumes the nonce it names (single-use, anti-replay). Returns the
+// public key the holder
 // proved possession of, for binding into the resulting credential's "cnf"
 // claim.
 func (ci *CredentialIssuer) VerifyKeyProof(clientId, proofJwt string) (*jose.JSONWebKey, error) {
@@ -486,6 +524,9 @@ func (ci *CredentialIssuer) VerifyKeyProof(clientId, proofJwt string) (*jose.JSO
 	}
 	if err := claims.Validate(jwt.Expected{Issuer: clientId, AnyAudience: jwt.Audience{ci.Issuer}, Time: time.Now()}); err != nil {
 		return nil, fmt.Errorf("verify key proof: %w", err)
+	}
+	if clientId == "" && claims.Issuer != "" {
+		return nil, fmt.Errorf("verify key proof: iss must be omitted for an anonymous session")
 	}
 	if err := ci.nonces.Consume(custom.Nonce); err != nil {
 		return nil, fmt.Errorf("verify key proof: %w", err)
@@ -529,10 +570,11 @@ func (ci *CredentialIssuer) assertClient(clientId, redirectUri string) (*Client,
 	return client, nil
 }
 
-// issueTokens mints a fresh access token, refresh token, and id_token for
-// subject/clientId/redirectUri/scope, bound to vaultToken and granting
-// authorizationDetails — the shared minting logic behind both ExchangeCode
-// and RefreshAccessToken.
+// issueTokens mints a fresh access token, refresh token, and — when scope
+// includes "openid" — id_token for subject/clientId/redirectUri/scope,
+// bound to vaultToken and granting authorizationDetails: the shared
+// minting logic behind ExchangeCode, ExchangePreAuthorizedCode, and
+// RefreshAccessToken.
 func (ci *CredentialIssuer) issueTokens(subject string, vaultToken *vault.AccessToken, clientId, redirectUri, scope string, authorizationDetails []protocol.AuthorizationDetail) (*protocol.TokenResponse, error) {
 	accessSession := NewSession(subject, vaultToken, clientId, redirectUri, scope, tokenTTL).
 		WithAuthorizationDetails(authorizationDetails)
@@ -548,9 +590,12 @@ func (ci *CredentialIssuer) issueTokens(subject string, vaultToken *vault.Access
 		return nil, err
 	}
 
-	idToken, err := ci.signIdToken(subject, clientId, scope)
-	if err != nil {
-		return nil, err
+	// Sign an id_token, if openid was requested
+	var idToken string
+	if slices.Contains(strings.Fields(scope), "openid") {
+		if idToken, err = ci.signIdToken(subject, clientId, scope); err != nil {
+			return nil, err
+		}
 	}
 
 	return protocol.NewTokenResponse(accessToken, refreshToken, idToken, tokenTTL, authorizationDetails), nil
@@ -586,25 +631,42 @@ func (ci *CredentialIssuer) signIdToken(subject, clientId, scope string) (string
 }
 
 // subjectClaims reads the claim values for session's subject's config
-// credential through config's claims mapper, authenticated as the
-// subject's own Vault token.
+// credential through config's claims mapper, authenticated as session's
+// Vault token.
 func (ci *CredentialIssuer) subjectClaims(session *Session, config co.CredentialConfig) (map[string]any, error) {
-	switch mapper := config.ClaimsMapper; mapper.Type {
-	case co.ClaimsMapperKv:
-		return vault.NewKeyValueAccessor().ReadKeyValueClaims(session.VaultToken, mapper.Path, session.Subject)
-	case co.ClaimsMapperEntityMetadata:
-		entity, err := vault.NewEntityAccessor().Entity(session.VaultToken, session.Subject)
-		if err != nil {
-			return nil, err
-		}
-		claims := make(map[string]any, len(entity.Metadata))
-		for name, value := range entity.Metadata {
-			claims[name] = value
-		}
-		return claims, nil
-	default:
-		return nil, fmt.Errorf("credential configuration %q has unknown claims mapper type %q", config.Id, mapper.Type)
+	accessor, err := newCredentialClaimsAccessor(config.ClaimsMapper)
+	if err != nil {
+		return nil, fmt.Errorf("credential configuration %q: %w", config.Id, err)
 	}
+	return accessor.ReadClaims(session.VaultToken, session.Subject)
+}
+
+// withPreAuthorizedCodeGrant adds a pre-authorized_code grant to offer: a
+// code minted with session's Vault token, carrying the policy config's
+// claims accessor needs to read offer's target user's claims, and — with
+// txCode — a generated transaction code.
+func (ci *CredentialIssuer) withPreAuthorizedCodeGrant(offer *OfferState, session *Session, config co.CredentialConfig, txCode bool) error {
+	accessor, err := newCredentialClaimsAccessor(config.ClaimsMapper)
+	if err != nil {
+		return fmt.Errorf("credential configuration %q: %w", config.Id, err)
+	}
+
+	code, err := vault.NewAuthorizationAccessor().MintPreAuthorizedCode(session.VaultToken, accessor.MintPolicy(offer.TargetUser), offerTTL)
+	if vault.IsPermissionDenied(err) {
+		return fmt.Errorf("%w: %v", errOfferNotPermitted, err)
+	}
+	if err != nil {
+		return err
+	}
+
+	var transactionCode string
+	if txCode {
+		if transactionCode, err = newTxCode(); err != nil {
+			return err
+		}
+	}
+	offer.WithPreAuthorizedCodeGrant(code, transactionCode)
+	return nil
 }
 
 // Functions ---------------------------------------------------------------------------------------------------------

@@ -37,7 +37,8 @@ func authorizationServerMetadata(issuer string, cfg *co.AppConfig) *protocol.Aut
 		WithRevocationEndpoint(issuer+"/revoke").
 		WithScopesSupported(scopesSupported...).
 		WithResponseTypesSupported("code").
-		WithGrantTypesSupported("authorization_code", "refresh_token")
+		WithGrantTypesSupported("authorization_code", "refresh_token", protocol.GrantTypePreAuthorizedCode).
+		WithPreAuthorizedGrantAnonymousAccessSupported(true)
 }
 
 // claimsMetadataFor builds cc's credential_metadata.claims, nesting each

@@ -102,6 +102,11 @@ current as new conventions get established.
 
 ## Go conventions
 
+- Behavior that differs by issuer type (Vault vs Keycloak) or by claims
+  source (kv vs entity) goes behind an interface with one implementation
+  per variant (e.g. `holder.TokenEndpointAccessor`,
+  `oid4vci.CredentialClaimsAccessor`), chosen once by a factory. Code
+  branching on such a type elsewhere signals a missing abstraction.
 - Every struct `Foo` gets a constructor `NewFoo(...)`. For services, it
   returns `(*Foo, error)` and validates required fields; for plain value
   types, it returns `Foo` (no error) when there's nothing to validate.

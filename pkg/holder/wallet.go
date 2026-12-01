@@ -202,14 +202,15 @@ func (w *Wallet) GetOffer(n int) (string, *protocol.CredentialOffer, error) {
 // grant decides how the access token is obtained:
 //
 //   - pre-authorized_code: exchanged at the token endpoint, with txCode
-//     when the offer requires one, without any login; the token is used
-//     for this one credential and not stored.
+//     when the offer requires one, without any login — anonymously, where
+//     the issuer supports it (see TokenEndpointAccessor).
 //   - authorization_code: the holding user logs in — headlessly with
 //     password, or via the system browser with browser set — requesting
 //     the offered configuration's scope and passing the offer's
-//     issuer_state, failing if the issuer authenticates anyone else; the
-//     resulting session is stored and the holding user becomes the
-//     issuer's current user, as Login would.
+//     issuer_state, failing if the issuer authenticates anyone else.
+//
+// Either way, the resulting session is stored for the holding user, who
+// becomes the issuer's current user.
 //
 // The credential requested is the first credential identifier the token
 // response's authorization_details names. The issued credential is stored
@@ -249,17 +250,17 @@ func (w *Wallet) GetOfferCredential(n int, key, txCode string, browser bool, pas
 		token, authDetails, err = w.redeemPreAuthorizedCode(clientId, grants.PreAuthorizedCode, txCode)
 	case grants.AuthorizationCode != nil:
 		token, authDetails, err = w.redeemAuthorizationCode(username, clientId, offer, browser, password)
-		if err == nil {
-			conn.WithToken(token)
-			conn.AuthorizationDetails = authDetails
-			w.issuer.DefaultUser = username
-		}
 	default:
 		err = fmt.Errorf("credential offer carries no supported grant")
 	}
 	if err != nil {
 		return "", "", "", err
 	}
+
+	// Store the session for the holding user, who becomes current
+	conn.WithToken(token)
+	conn.AuthorizationDetails = authDetails
+	w.issuer.DefaultUser = username
 
 	credentialIdentifier := firstCredentialIdentifier(authDetails)
 	if credentialIdentifier == "" {
@@ -414,7 +415,11 @@ func (w *Wallet) authorizationCodeLogin(username, clientId, scope, issuerState s
 		return "", nil, nil, err
 	}
 
-	token, authDetails, idToken, err := exchangeAuthorizationCode(metadata.TokenEndpoint, clientId, code, w.issuer.RedirectUri)
+	tokenEndpoint, err := newTokenEndpointAccessor(w.issuer.Type)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	token, authDetails, idToken, err := tokenEndpoint.ExchangeAuthorizationCode(metadata.TokenEndpoint, clientId, code, w.issuer.RedirectUri)
 	if err != nil {
 		return "", nil, nil, err
 	}
@@ -457,7 +462,11 @@ func (w *Wallet) issueCredential(conn *Connection, holderKey jose.JSONWebKey, ac
 		return "", err
 	}
 
-	vc, err := fetchCredential(metadata.CredentialEndpoint, accessToken, conn.ClientId, w.issuer.IssuerURL, credentialIdentifier, holderKey, cNonce)
+	proofIssuer := conn.ClientId
+	if conn.Token != nil && conn.Token.Anonymous {
+		proofIssuer = ""
+	}
+	vc, err := fetchCredential(metadata.CredentialEndpoint, accessToken, proofIssuer, w.issuer.IssuerURL, credentialIdentifier, holderKey, cNonce)
 	if err != nil {
 		return "", err
 	}
@@ -500,7 +509,11 @@ func (w *Wallet) redeemPreAuthorizedCode(clientId string, grant *protocol.PreAut
 	if err != nil {
 		return nil, nil, err
 	}
-	return exchangePreAuthorizedCode(metadata.TokenEndpoint, clientId, grant.PreAuthorizedCode, txCode)
+	tokenEndpoint, err := newTokenEndpointAccessor(w.issuer.Type)
+	if err != nil {
+		return nil, nil, err
+	}
+	return tokenEndpoint.ExchangePreAuthorizedCode(metadata.TokenEndpoint, clientId, grant.PreAuthorizedCode, txCode)
 }
 
 // refreshSession redeems a connection's refresh token for a new one and persists
@@ -510,7 +523,11 @@ func (w *Wallet) refreshSession(con *Connection) error {
 	if err != nil {
 		return err
 	}
-	refreshed, authDetails, err := refreshToken(metadata.TokenEndpoint, con.ClientId, con.Token)
+	tokenEndpoint, err := newTokenEndpointAccessor(w.issuer.Type)
+	if err != nil {
+		return err
+	}
+	refreshed, authDetails, err := tokenEndpoint.RefreshToken(metadata.TokenEndpoint, con.ClientId, con.Token)
 	if err != nil {
 		return fmt.Errorf("refresh token: %w", err)
 	}
