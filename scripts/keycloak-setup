@@ -227,7 +227,7 @@ done
 
 # Configure holder defaults
 #
-rm -f .config/holder.json
+rm -f .config/wallet.json
 ${OID4VC} ${OID4VC_VERBOSE} config --server "http://${EXTERNAL_IP}:30800" --realm "${REALM}" --client "oid4vci-client"
 
 # Holder Key
@@ -243,10 +243,10 @@ for scope in "oid4vc_natural_person_jwt" "oid4vc_natural_person_sd"; do
   decode_vc "${vc_jwt}"
 done
 
-# Transform the Java CLI's holder.json into the Go holder CLI's
-# Issuer-shaped holder.keycloak.json
+# Transform the Java CLI's wallet.json into the Go holder CLI's
+# Issuer-shaped wallet.keycloak.json
 #
 echo "Transforming wallet.json to wallet.keycloak.json ..."
-transform_wallet_to_issuer_shape .config/holder.json .config/holder.keycloak.json "${OAUTH_REDIRECT_URI}"
+transform_wallet_to_issuer_shape .config/wallet.json .config/wallet.keycloak.json "${OAUTH_REDIRECT_URI}"
 
 echo "Realm setup complete"

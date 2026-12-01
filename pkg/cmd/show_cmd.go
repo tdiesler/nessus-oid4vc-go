@@ -207,7 +207,7 @@ func NewShowVcsOpts() *ShowVcsOpts {
 }
 
 // Run prints o.User's stored credential identifiers for o.Issuer, as a
-// 1-based numbered list — the same numbering "show vc" accepts.
+// 1-based indexed list — the same indexes "show vc" accepts.
 func (o *ShowVcsOpts) Run() error {
 	w, err := holder.NewWallet(o.Issuer, o.User)
 	if err != nil {
@@ -257,7 +257,7 @@ func NewShowVcOpts() *ShowVcOpts {
 }
 
 // Run prints the stored credential o.Selector names for o.User — either a
-// 1-based index into "show vcs"'s numbered list, or a credential
+// 1-based index into "show vcs"'s indexed list, or a credential
 // identifier directly — the same way vc get prints a freshly-fetched one.
 func (o *ShowVcOpts) Run() error {
 	w, err := holder.NewWallet(o.Issuer, o.User)
@@ -274,7 +274,7 @@ func (o *ShowVcOpts) Run() error {
 	if n, err := strconv.Atoi(o.Selector); err == nil {
 		ids := sortedCredentialIdentifiers(conn)
 		if n < 1 || n > len(ids) {
-			return fmt.Errorf("no credential numbered %d", n)
+			return fmt.Errorf("no credential at index %d", n)
 		}
 		identifier = ids[n-1]
 	}
@@ -290,7 +290,7 @@ func (o *ShowVcOpts) Run() error {
 func NewShowVcCmd() *cobra.Command {
 	opts := NewShowVcOpts()
 	cmd := &cobra.Command{
-		Use:               "vc <number|identifier>",
+		Use:               "vc <index|identifier>",
 		Short:             "Show a stored verifiable credential's details",
 		Args:              cobra.ExactArgs(1),
 		ValidArgsFunction: completeStoredCredentialIdentifier,
@@ -318,7 +318,7 @@ func printJSON(v any) error {
 }
 
 // sortedCredentialIdentifiers returns conn's stored credential identifiers,
-// sorted — the same order and 1-based numbering "show vcs" displays and
+// sorted — the same order and 1-based indexes "show vcs" displays and
 // "show vc" accepts.
 func sortedCredentialIdentifiers(conn *holder.Connection) []string {
 	ids := make([]string, 0, len(conn.Credentials))

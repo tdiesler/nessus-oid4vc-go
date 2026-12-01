@@ -75,6 +75,18 @@ func exchangeAuthorizationCode(tokenEndpoint, clientId, code, redirectUri string
 	return token, body.AuthorizationDetails, nil
 }
 
+// fetchUserInfo fetches the claims userinfoEndpoint (OIDC Core §5.3)
+// returns for accessToken's user.
+func fetchUserInfo(userinfoEndpoint, accessToken string) (map[string]any, error) {
+	req := co.NewHttpGetRequest(userinfoEndpoint)
+	req.WithBearerAuth(accessToken)
+	claims, err := req.Fetch[map[string]any](http.DefaultClient)
+	if err != nil {
+		return nil, fmt.Errorf("userinfo: %w", err)
+	}
+	return claims, nil
+}
+
 // refreshToken redeems token's refresh token for a new Token at
 // tokenEndpoint, authenticating as clientId — a public client, so no
 // client secret. Keycloak issues a new refresh token alongside the new

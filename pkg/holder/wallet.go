@@ -2,6 +2,8 @@ package holder
 
 import (
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	co "github.com/tdiesler/nessus-oid4vc-go/pkg/common"
@@ -40,6 +42,23 @@ func NewWallet(iss, username string) (*Wallet, error) {
 	}
 
 	return &Wallet{state: state, issuer: issuer, username: username}, nil
+}
+
+// NewIssuerWallet loads the holder's wallet state from its config and
+// resolves the target issuer only, leaving the username unset — for a
+// Login that adopts whichever user the issuer authenticates.
+func NewIssuerWallet(iss string) (*Wallet, error) {
+	state, err := LoadWalletState()
+	if err != nil {
+		return nil, err
+	}
+
+	issuer, err := resolveIssuer(state, iss)
+	if err != nil {
+		return nil, err
+	}
+
+	return &Wallet{state: state, issuer: issuer}, nil
 }
 
 // CreateKey generates an ES256 holder key for h's user against h's issuer,
@@ -117,10 +136,14 @@ func (w *Wallet) Issuer() *Issuer {
 	return w.issuer
 }
 
-// Login authenticates h's user against h's issuer via the Authorization
-// Code grant — browser-driven, either headlessly with password or
+// Login authenticates against h's issuer via the Authorization Code grant
+// — browser-driven, either headlessly as h's user with password or
 // interactively via the system browser — at clientId, defaulting to the
-// issuer's default client, storing the resulting session in the holder.
+// issuer's default client, requesting scope plus "openid" and "profile".
+// The logged-in user is the preferred_username the issuer's UserInfo
+// endpoint returns for the resulting access token: it must match h's
+// user, when set, and becomes h's user otherwise. The session is stored
+// for that user, who becomes the issuer's current user.
 func (w *Wallet) Login(clientId, scope string, browser bool, password string) error {
 	iss := w.issuer.Alias
 	if w.issuer.RedirectUri == "" {
@@ -132,13 +155,16 @@ func (w *Wallet) Login(clientId, scope string, browser bool, password string) er
 	if clientId == "" {
 		return fmt.Errorf("no client specified and issuer %q has no default client", iss)
 	}
+	if !browser && w.username == "" {
+		return fmt.Errorf("headless login requires a username")
+	}
 
 	metadata, err := discoverMetadata(w.issuer.IssuerURL)
 	if err != nil {
 		return err
 	}
 
-	browserLogin := NewBrowserLogin(metadata.AuthorizationEndpoint, clientId, w.issuer.RedirectUri, scope)
+	browserLogin := NewBrowserLogin(metadata.AuthorizationEndpoint, clientId, w.issuer.RedirectUri, loginScope(scope))
 	var code string
 	if browser {
 		code, err = browserLogin.Interactive()
@@ -154,6 +180,21 @@ func (w *Wallet) Login(clientId, scope string, browser bool, password string) er
 		return err
 	}
 
+	// Identify the logged-in user
+	if metadata.UserinfoEndpoint == "" {
+		return fmt.Errorf("issuer %q publishes no userinfo_endpoint", iss)
+	}
+	claims, err := fetchUserInfo(metadata.UserinfoEndpoint, token.AccessToken)
+	if err != nil {
+		return err
+	}
+	username, err := loggedInUser(claims, w.username)
+	if err != nil {
+		return err
+	}
+	w.username = username
+
+	// Store the session for the logged-in user
 	conn, ok := w.issuer.Users[w.username]
 	if !ok {
 		conn = NewConnection(clientId)
@@ -268,6 +309,31 @@ func CurrentState(issuerAlias string) (alias, username string, err error) {
 	}
 
 	return issuer.Alias, issuer.DefaultUser, nil
+}
+
+// loggedInUser returns the preferred_username in claims, a UserInfo
+// response, failing if it's missing or differs from expected, when set.
+func loggedInUser(claims map[string]any, expected string) (string, error) {
+	username, _ := claims["preferred_username"].(string)
+	if username == "" {
+		return "", fmt.Errorf("userinfo carries no preferred_username")
+	}
+	if expected != "" && username != expected {
+		return "", fmt.Errorf("issuer authenticated %q, not %q; no session stored", username, expected)
+	}
+	return username, nil
+}
+
+// loginScope returns scope with "openid" and "profile" appended where
+// missing — needed for the UserInfo endpoint to return preferred_username.
+func loginScope(scope string) string {
+	scopes := strings.Fields(scope)
+	for _, required := range []string{"openid", "profile"} {
+		if !slices.Contains(scopes, required) {
+			scopes = append(scopes, required)
+		}
+	}
+	return strings.Join(scopes, " ")
 }
 
 // OpenIDConfiguration fetches issuerAlias's OpenID Connect discovery

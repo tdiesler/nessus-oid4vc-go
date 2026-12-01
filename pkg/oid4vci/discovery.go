@@ -20,12 +20,13 @@ type Metadata struct {
 }
 
 // NewMetadata constructs the discovery document for an authorization server
-// whose base URL is issuer, with ScopesSupported built from cfg's
-// configured scopes (see pkg/common.ScopeConfig) — this server's own
-// scopes, not Vault's unrelated OIDC provider scopes (see pkg/oauth).
+// whose base URL is issuer, with ScopesSupported listing "openid",
+// "profile", and cfg's configured scopes (see pkg/common.ScopeConfig) —
+// this server's own scopes, not Vault's unrelated OIDC provider scopes
+// (see pkg/oauth).
 func NewMetadata(issuer string, cfg *co.AppConfig) *Metadata {
-	scopesSupported := make([]string, 0, len(cfg.Scopes)+1)
-	scopesSupported = append(scopesSupported, "openid")
+	scopesSupported := make([]string, 0, len(cfg.Scopes)+2)
+	scopesSupported = append(scopesSupported, "openid", "profile")
 	for _, scope := range cfg.Scopes {
 		scopesSupported = append(scopesSupported, scope.Name)
 	}

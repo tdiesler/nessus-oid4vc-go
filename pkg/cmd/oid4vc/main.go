@@ -38,7 +38,7 @@ func main() {
 	}
 }
 
-// ensureDefaultVaultIssuer adds a vault-flavored Issuer to state, derived
+// ensureDefaultVaultIssuer adds a vault-typed Issuer to state, derived
 // from this project's own AppConfig, unless one is already present.
 func ensureDefaultVaultIssuer() (*holder.Issuer, error) {
 

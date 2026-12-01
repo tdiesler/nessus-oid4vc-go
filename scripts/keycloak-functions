@@ -41,8 +41,8 @@ else:
 " "${cred}"
 }
 
-# Converts the Java oid4vc CLI's holder.json (realm-keyed, single server)
-# into the Go holder CLI's Issuer-shaped holder.keycloak.json — one file per
+# Converts the Java oid4vc CLI's wallet.json (realm-keyed, single server)
+# into the Go holder CLI's Issuer-shaped wallet.keycloak.json — one file per
 # issuer, holding that Issuer directly (see pkg/holder) — under the fixed
 # alias "keycloak" encoded in the file name; the realm name still lives in
 # issuerUrl, it's just not used as the alias, since "oid4vci" (a common
@@ -62,7 +62,8 @@ transform_wallet_to_issuer_shape() {
     | (.defaultRealm) as $realm
     | .realms[$realm]
     | {
-        flavor: "keycloak",
+        alias: "keycloak",
+        type: "keycloak",
         default: true,
         issuerUrl: ($server + "/realms/" + $realm),
         redirectUri: $redirectUri,

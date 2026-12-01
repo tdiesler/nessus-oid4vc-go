@@ -6,6 +6,8 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
@@ -338,6 +340,31 @@ func (ci *CredentialIssuer) ReadSubjectsKeyValueClaims(accessToken string) (map[
 		return nil, err
 	}
 	return vault.NewKeyValueAccessor().ReadSubjectsKeyValueClaims(session.VaultToken, session.Subject)
+}
+
+// UserInfo returns the UserInfo claims (OIDC Core §5.3) for accessToken's
+// holder: their own claims from Vault KV, plus sub and — when
+// accessToken's scope includes "profile" — preferred_username, both the
+// holder's username, overriding any same-named KV claim.
+func (ci *CredentialIssuer) UserInfo(accessToken string) (map[string]any, error) {
+	session, err := ci.sessions.Session(accessToken)
+	if err != nil {
+		return nil, err
+	}
+
+	claims, err := vault.NewKeyValueAccessor().ReadSubjectsKeyValueClaims(session.VaultToken, session.Subject)
+	if err != nil {
+		return nil, err
+	}
+	if claims == nil {
+		claims = map[string]any{}
+	}
+
+	claims["sub"] = session.Subject
+	if slices.Contains(strings.Fields(session.Scope), "profile") {
+		claims["preferred_username"] = session.Subject
+	}
+	return claims, nil
 }
 
 // ValidateAuthorizationRequest rejects an /authorize request up front —

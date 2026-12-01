@@ -49,7 +49,7 @@ func TestCompleteFlagValues(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, snapshot.Restore()) })
 
-	issuer := holder.NewIssuer(alias, "https://example.invalid")
+	issuer := holder.NewIssuer(holder.IssuerKeycloak, "https://example.invalid")
 	issuer.DefaultClient = "default-client"
 	conn := holder.NewConnection(issuer.DefaultClient)
 	kid, err := conn.AddHolderKey("es256#1")

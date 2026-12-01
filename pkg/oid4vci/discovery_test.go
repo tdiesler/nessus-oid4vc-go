@@ -59,7 +59,7 @@ func TestNewMetadata(t *testing.T) {
 	metadata := NewMetadata("https://issuer.test", cfg)
 
 	require.Equal(t, "https://issuer.test", metadata.Issuer)
-	require.Equal(t, []string{"openid", "natural_person"}, metadata.ScopesSupported)
+	require.Equal(t, []string{"openid", "profile", "natural_person"}, metadata.ScopesSupported)
 }
 
 // Private ---------------------------------------------------------------------------------------------------------------

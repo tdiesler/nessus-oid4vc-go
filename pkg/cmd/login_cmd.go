@@ -29,14 +29,21 @@ func NewLoginOpts() *LoginOpts {
 	return &LoginOpts{Scope: "openid"}
 }
 
-// Run authenticates as o.User against o.Issuer, storing the resulting
-// session in the holder.
+// Run authenticates against o.Issuer — as o.User, or, with o.Browser and
+// no o.User, as whoever the browser login authenticates — storing the
+// resulting session in the holder (see holder.Wallet.Login).
 func (o *LoginOpts) Run() error {
-	if o.User == "" {
-		return fmt.Errorf("--user is required")
+	if o.User == "" && !o.Browser {
+		return fmt.Errorf("--user is required for headless login")
 	}
 
-	w, err := holder.NewWallet(o.Issuer, o.User)
+	var w *holder.Wallet
+	var err error
+	if o.User != "" {
+		w, err = holder.NewWallet(o.Issuer, o.User)
+	} else {
+		w, err = holder.NewIssuerWallet(o.Issuer)
+	}
 	if err != nil {
 		return err
 	}
@@ -76,7 +83,7 @@ func NewLoginCmd() *cobra.Command {
 	}
 	bindRootOpts(cmd, &opts.RootOpts)
 	cmd.Flags().StringVar(&opts.Client, "client", "", "OAuth client ID (default: the issuer's default client)")
-	cmd.Flags().StringVar(&opts.User, "user", "", "Username (required)")
+	cmd.Flags().StringVar(&opts.User, "user", "", "Username (required for headless login; with --browser, the user the browser must authenticate)")
 	cmd.Flags().StringVar(&opts.Password, "password", "", "Password (prompted if not given, headless mode only)")
 	cmd.Flags().StringVar(&opts.Scope, "scope", opts.Scope, "OAuth scope")
 	cmd.Flags().BoolVar(&opts.Browser, "browser", false, "Open the system browser for login instead of driving it headlessly")

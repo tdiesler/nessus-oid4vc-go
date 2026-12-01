@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	co "github.com/tdiesler/nessus-oid4vc-go/pkg/common"
@@ -53,4 +54,20 @@ func TestLogin(t *testing.T) {
 			require.Nil(t, conn.Token)
 		})
 	}
+}
+
+// TestLoginRejectsUnknownUser drives a headless Keycloak login for a user
+// the realm doesn't have, confirming the rejected login fails promptly
+// with the login page's error rather than waiting out the callback
+// timeout.
+func TestLoginRejectsUnknownUser(t *testing.T) {
+	login := NewLoginOpts()
+	login.Issuer = holder.IssuerKeycloak
+	login.User = "nobody"
+	login.Password = co.UserPassword
+
+	start := time.Now()
+	err := login.Run()
+	require.ErrorContains(t, err, "login rejected")
+	require.Less(t, time.Since(start), 15*time.Second)
 }

@@ -148,21 +148,34 @@ func TestLogout(t *testing.T) {
 
 // TestUserInfoClaims resolves an access token back to Alice's claims,
 // sourced from Vault KV — not Vault's identity entity metadata, which is
-// all Vault's own OIDC scope templates could ever reach (see issue #17).
+// all Vault's own OIDC scope templates could ever reach (see issue #17) —
+// plus her username as sub, and as preferred_username only when the
+// token's scope includes "profile".
 func TestUserInfoClaims(t *testing.T) {
-	client, err := NewOAuthClient()
-	require.NoError(t, err)
+	for _, scope := range []string{"openid", "openid profile"} {
+		t.Run(scope, func(t *testing.T) {
+			client, err := NewOAuthClient()
+			require.NoError(t, err)
+			client.WithScope(scope)
 
-	code, err := client.Authorize(co.UserAlice, co.UserPassword)
-	require.NoError(t, err)
-	token, err := client.ExchangeCode(code)
-	require.NoError(t, err)
+			code, err := client.Authorize(co.UserAlice, co.UserPassword)
+			require.NoError(t, err)
+			token, err := client.ExchangeCode(code)
+			require.NoError(t, err)
 
-	claims, err := client.UserInfo(token.AccessToken)
-	require.NoError(t, err)
-	require.Equal(t, "Alice", claims["firstName"])
-	require.Equal(t, "Wonderland", claims["familyName"])
-	require.Equal(t, "alice@email.com", claims["email"])
+			claims, err := client.UserInfo(token.AccessToken)
+			require.NoError(t, err)
+			require.Equal(t, "Alice", claims["firstName"])
+			require.Equal(t, "Wonderland", claims["familyName"])
+			require.Equal(t, "alice@email.com", claims["email"])
+			require.Equal(t, co.UserAlice, claims["sub"])
+			if scope == "openid profile" {
+				require.Equal(t, co.UserAlice, claims["preferred_username"])
+			} else {
+				require.NotContains(t, claims, "preferred_username")
+			}
+		})
+	}
 }
 
 // TestEntityDataAccess resolves an oauth-proxy access token back to Alice's
@@ -373,7 +386,7 @@ func TestKeyValueDataAccess(t *testing.T) {
 
 // TestCrossEntityDataAccess mirrors pkg/vault's TestCrossEntityDataAccess
 // through the oauth proxy: Max (the issuer) writes an offer to Alice's
-// offer path using his own oauth-proxy access token, and Alice reads it
+// offer path using their own oauth-proxy access token, and Alice reads it
 // back with hers — authServer translates each token to the real Vault
 // token backing it, and the same Vault ACLs as the native path enforce who
 // may read/write which path.
@@ -391,7 +404,7 @@ func TestCrossEntityDataAccess(t *testing.T) {
 	err = authServer.WriteKeyValueClaims(maxToken.AccessToken, vault.SecretsPathOffers, co.UserAlice, offer)
 	require.NoError(t, err)
 
-	// Max cannot read the offer back himself.
+	// Max cannot read the offer back themself.
 	_, err = authServer.ReadKeyValueClaims(maxToken.AccessToken, vault.SecretsPathOffers, co.UserAlice)
 	require.Error(t, err)
 

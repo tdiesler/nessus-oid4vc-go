@@ -14,7 +14,7 @@ import (
 	co "github.com/tdiesler/nessus-oid4vc-go/pkg/common"
 )
 
-// Flavor values identifying which backend an Issuer authenticates against.
+// Issuer.Type values identifying which backend an Issuer authenticates against.
 const (
 	IssuerKeycloak = "keycloak"
 	IssuerVault    = "vault"
@@ -47,7 +47,7 @@ func LoadWalletState() (*WalletState, error) {
 }
 
 // LoadWalletStateFromDir reads every holder.<alias>.json file present under
-// dir — each holding exactly one Issuer — and merges them into one
+// dir — each holding exactly one Issuer of a known Type — and merges them into one
 // WalletState keyed by the alias taken from the file name. A missing
 // directory, or no matching files, yields an empty WalletState rather than
 // an error — there's simply nothing configured yet. The issuer marked
@@ -67,6 +67,9 @@ func LoadWalletStateFromDir(dir string) (*WalletState, error) {
 		}
 		var issuer Issuer
 		if err := json.Unmarshal(data, &issuer); err != nil {
+			return nil, fmt.Errorf("parse %s: %w", path, err)
+		}
+		if err := issuer.validate(); err != nil {
 			return nil, fmt.Errorf("parse %s: %w", path, err)
 		}
 		alias := aliasFromWalletFile(path)
@@ -110,7 +113,9 @@ func (ws *WalletState) SaveWalletStateToDir(alias string, dir string) error {
 // Issuer =================================================================================================================
 
 // Issuer is one OIDC authorization server the holder can log in against: a
-// Keycloak realm, or a Vault OIDC provider. IssuerURL is the full discovery
+// Keycloak realm, or a Vault OIDC provider. Alias is the holder's local
+// name for it; Type is the backend it runs on (IssuerKeycloak or
+// IssuerVault), independent of Alias. IssuerURL is the full discovery
 // base — IssuerURL + "/.well-known/openid-configuration" resolves its
 // endpoints — so for Keycloak it already includes the realm path segment;
 // no separate realm field is needed. RedirectUri is the redirect_uri a
@@ -118,6 +123,7 @@ func (ws *WalletState) SaveWalletStateToDir(alias string, dir string) error {
 // registered redirect URIs at this Issuer.
 type Issuer struct {
 	Alias         string                 `json:"alias"`
+	Type          string                 `json:"type"`
 	Default       bool                   `json:"default,omitempty"`
 	IssuerURL     string                 `json:"issuerUrl"`
 	RedirectUri   string                 `json:"redirectUri,omitempty"`
@@ -126,12 +132,30 @@ type Issuer struct {
 	Users         map[string]*Connection `json:"users,omitempty"`
 }
 
-// NewIssuer constructs an Issuer of kind for the authorization server at issuerURL.
-func NewIssuer(alias, issuerURL string) *Issuer {
+// NewIssuer constructs an Issuer for the given type and url.
+func NewIssuer(issType, issURL string) *Issuer {
 	return &Issuer{
-		Alias:     alias,
-		IssuerURL: issuerURL,
+		Alias:     issType,
+		Type:      issType,
+		IssuerURL: issURL,
 		Users:     map[string]*Connection{},
+	}
+}
+
+func (iss *Issuer) WithAlias(alias string) *Issuer {
+	iss.Alias = alias
+	return iss
+}
+
+// Private -----------------------------------------------------------------------------------------------------------
+
+// validate checks that i's Type is a known issuer type.
+func (iss *Issuer) validate() error {
+	switch iss.Type {
+	case IssuerKeycloak, IssuerVault:
+		return nil
+	default:
+		return fmt.Errorf("issuer %q: unknown type %q", iss.Alias, iss.Type)
 	}
 }
 

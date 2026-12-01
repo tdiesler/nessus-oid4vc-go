@@ -75,7 +75,7 @@ func TestCrossEntityDataAccess(t *testing.T) {
 	err = kvAccessor.WriteKeyValueClaims(maxToken, SecretsPathOffers, co.UserAlice, offer)
 	require.NoError(t, err)
 
-	// Max cannot read the offer back himself.
+	// Max cannot read the offer back themself.
 	_, err = kvAccessor.ReadKeyValueClaims(maxToken, SecretsPathOffers, co.UserAlice)
 	require.Error(t, err)
 

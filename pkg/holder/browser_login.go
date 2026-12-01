@@ -2,6 +2,7 @@ package holder
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -90,7 +91,18 @@ func (b *BrowserLogin) Headless(username, password string) (string, error) {
 		return "", fmt.Errorf("drive login form: %w", err)
 	}
 
-	return listener.Await(ctx)
+	// Await the callback, checking in between for a rejected login
+	for {
+		pollCtx, cancelPoll := context.WithTimeout(ctx, time.Second)
+		code, err := listener.Await(pollCtx)
+		cancelPoll()
+		if err == nil || ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) {
+			return code, err
+		}
+		if msg, rejected := b.loginRejected(ctx); rejected {
+			return "", fmt.Errorf("login rejected: %s", msg)
+		}
+	}
 }
 
 // Interactive completes the request by opening the system's default
@@ -127,6 +139,25 @@ func (b *BrowserLogin) authorizeUrl() string {
 		q.Set("scope", b.Scope)
 	}
 	return b.AuthorizationEndpoint + "?" + q.Encode()
+}
+
+// loginRejected reports whether ctx's page shows the login form again with
+// an empty password field — the server rejecting the submitted
+// credentials rather than redirecting to the callback — along with the
+// page's error message, where one can be found.
+func (b *BrowserLogin) loginRejected(ctx context.Context) (string, bool) {
+	const script = `(() => {
+		const password = document.querySelector('input[name="password"]');
+		if (!password || password.value !== '') return null;
+		const error = document.querySelector('#input-error, [role="alert"], .alert-error, .error');
+		return error ? error.innerText.trim() : 'login form shown again';
+	})()`
+
+	msg, err := chromedp.Run(ctx, chromedp.Evaluate[*string](script))
+	if err != nil || msg == nil {
+		return "", false
+	}
+	return *msg, true
 }
 
 // callbackListener is a short-lived local HTTP server bound to a

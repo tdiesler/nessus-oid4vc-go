@@ -240,7 +240,7 @@ func handleUserInfo(ci *CredentialIssuer) http.HandlerFunc {
 			return
 		}
 
-		claims, err := ci.ReadSubjectsKeyValueClaims(strings.TrimPrefix(auth, prefix))
+		claims, err := ci.UserInfo(strings.TrimPrefix(auth, prefix))
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusUnauthorized)
 			return

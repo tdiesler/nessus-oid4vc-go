@@ -103,7 +103,7 @@ EOF
 
 # Issue #13: delegated pre-authorized-code minting. Max (the issuer persona)
 # can mint a code for Alice without ever holding read access to her claims
-# himself, and without Vault trying (and failing, see #5's history with
+# themself, and without Vault trying (and failing, see #5's history with
 # `allowed_entity_aliases`) to bind a new token to Alice's existing entity.
 #
 # Instead: each subject gets their own named, literal-path policy
@@ -292,7 +292,7 @@ echo "Same claims again via the OIDC userinfo endpoint, using the OAuth access t
 curl -s -H "Authorization: Bearer ${OAUTH_ACCESS_TOKEN}" \
   "${VAULT_ADDR}/v1/identity/oidc/provider/oid4vc/userinfo" | jq '{sub}'
 
-# Demonstrate: Max, who holds no access to Alice's claims himself, mints a
+# Demonstrate: Max, who holds no access to Alice's claims themself, mints a
 # pre-authorized code for her via the issuer-mint role; whoever redeems it
 # gets a real, single-use Vault token scoped to exactly her claims — no
 # entity binding, no privileged credential needed on max's part beyond the
@@ -317,7 +317,7 @@ echo "Fetching Alice's claims using the redeemed token, to prove delegated minti
 VAULT_TOKEN="${REDEEMED_TOKEN}" vault kv get -mount=secret subjects/alice
 
 # Demonstrate: Max writes an offer to Alice's dedicated offer path — a
-# namespace he can write but never read — and Alice reads it back with her
+# namespace they can write but never read — and Alice reads it back with her
 # own, already-held login token. No delegated minting needed on the read
 # side; the only new grant was max's write access to one literal path.
 #

@@ -97,6 +97,19 @@ func TestLoadNoFiles(t *testing.T) {
 	require.Empty(t, state.Issuers)
 }
 
+func TestLoadRejectsUnknownType(t *testing.T) {
+	for _, issuerType := range []string{"", "unknown"} {
+		dir := t.TempDir()
+
+		state := NewWalletState()
+		state.Issuers[IssuerVault] = NewIssuer(issuerType, "http://vault.test")
+		require.NoError(t, state.SaveWalletStateToDir(IssuerVault, dir))
+
+		_, err := LoadWalletStateFromDir(dir)
+		require.ErrorContains(t, err, "unknown type")
+	}
+}
+
 func TestSaveIssuerOnlyWritesItsOwnFile(t *testing.T) {
 	dir := t.TempDir()
 
