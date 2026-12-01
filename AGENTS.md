@@ -56,14 +56,23 @@ current as new conventions get established.
   clients holding a Vault token; wallets need public OAuth2/OIDC-shaped
   HTTP endpoints, which plugins can't expose.
 - Vault stays unmodified for this POC: it's used as the auth backend
-  (OIDC/userpass → Identity entities), the claims source (KV v2), and the
-  signer (Transit) — the issuer service never holds a private key.
+  (OIDC/userpass → Identity entities), the claims source (KV v2 or
+  Identity entity metadata, per credential configuration's claims mapper),
+  and the signer (Transit) — the issuer service never holds a private key.
+- Vault's ACLs make the issuer service's authorization decisions (e.g. who
+  may create which credential offers), evaluated against the caller's own
+  Vault token — the service doesn't grant such permissions itself.
 - Confirmed POC defaults: config-driven credential formats (**dc+sd-jwt**
   and **jwt_vc_json**, see `pkg/sdjwt`/`pkg/jwtvc`), the **Authorization
   Code** issuance flow, and **1:1** Vault Identity entity to credential
   subject mapping.
 - The wallet CLI is split into `pkg/cmd` (the command-tree library) and
   `pkg/oid4vc` (the `main` binary wiring it up) — not one combined package.
+- Wire types shared across packages live in `pkg/protocol`, defined once:
+  types a spec defines (OAuth 2.0, OIDC, OID4VCI, ...) cite the spec
+  section(s) they implement in their doc comments; shared protocol types
+  no spec defines (e.g. Keycloak's create-credential-offer response) name
+  where their shape comes from instead.
 - `pkg/oid4vci`'s core protocol logic is separated from its `net/http`
   transport: `handlers.go` is the only file in the package that knows about
   `net/http`.

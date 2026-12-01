@@ -15,6 +15,23 @@ func NewAuthorizationAccessor() *AuthorizationAccessor {
 	return &AuthorizationAccessor{}
 }
 
+// Capabilities returns the capabilities token's policies grant on path
+// (e.g. "create", "read") — evaluated by Vault's ACLs whether or not
+// anything exists at path, so a path can name a permission rather than
+// data.
+func (s *AuthorizationAccessor) Capabilities(token *AccessToken, path string) ([]string, error) {
+	client, err := NewClient(token.Token)
+	if err != nil {
+		return nil, err
+	}
+
+	capabilities, err := client.Sys().CapabilitiesSelf(path)
+	if err != nil {
+		return nil, fmt.Errorf("capabilities on %q: %w", path, err)
+	}
+	return capabilities, nil
+}
+
 // Login authenticates username/password against Vault's userpass auth method
 // and returns the resulting AccessToken: a real Vault token, scoped by
 // whatever policies are attached to username, usable directly against
@@ -55,6 +72,14 @@ func (s *AuthorizationAccessor) RevokeToken(token string) error {
 }
 
 // Functions -----------------------------------------------------------------------------------------------------------
+
+// OfferPermissionPath returns the Vault ACL path naming the permission to
+// create a credential offer of credentialConfigurationId for targetUser:
+// oid4vci/offers/<targetUser>/<credentialConfigurationId>. Nothing is
+// stored there; a policy granting "create" on it grants the permission.
+func OfferPermissionPath(targetUser, credentialConfigurationId string) string {
+	return "oid4vci/offers/" + targetUser + "/" + credentialConfigurationId
+}
 
 func RevokeToken(token string) error {
 	return NewAuthorizationAccessor().RevokeToken(token)

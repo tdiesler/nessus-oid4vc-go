@@ -12,10 +12,15 @@ CredentialConfigurations:
     Format: dc+sd-jwt
     Vct: NaturalPerson
     Claims: [id, email, firstName, familyName]
+    ClaimsMapper:
+      Type: kv
+      Path: subjects
   - Id: natural_person_jwt
     Format: jwt_vc_json
     Vct: NaturalPerson
     Claims: [id, email, firstName, familyName]
+    ClaimsMapper:
+      Type: entity-metadata
 
 Scopes:
   - Name: natural_person

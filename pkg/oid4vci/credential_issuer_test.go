@@ -13,6 +13,7 @@ import (
 	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/stretchr/testify/require"
 	co "github.com/tdiesler/nessus-oid4vc-go/pkg/common"
+	"github.com/tdiesler/nessus-oid4vc-go/pkg/protocol"
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/vault"
 )
 
@@ -62,36 +63,124 @@ func TestAuthorizationDetails(t *testing.T) {
 	token, err := oauth.ExchangeCode(code)
 	require.NoError(t, err)
 
-	require.ElementsMatch(t, []AuthorizationDetail{
-		{Type: "openid_credential", CredentialConfigurationId: "natural_person_sd", CredentialIdentifiers: []string{"natural_person_sd_0000"}},
-		{Type: "openid_credential", CredentialConfigurationId: "natural_person_jwt", CredentialIdentifiers: []string{"natural_person_jwt_0000"}},
+	require.ElementsMatch(t, []protocol.AuthorizationDetail{
+		protocol.NewAuthorizationDetail(protocol.AuthorizationDetailTypeOpenIdCredential, "natural_person_sd", []string{"natural_person_sd_0000"}),
+		protocol.NewAuthorizationDetail(protocol.AuthorizationDetailTypeOpenIdCredential, "natural_person_jwt", []string{"natural_person_jwt_0000"}),
 	}, token.AuthorizationDetails)
+}
+
+// TestCreateCredentialOffer has max, who holds the offer-create
+// permission, create an authorization_code offer for alice over HTTP, and
+// resolves it by its nonce — repeatedly, since resolving
+// doesn't consume the offer — expecting the offered configuration and an
+// authorization_code grant carrying issuer_state.
+func TestCreateCredentialOffer(t *testing.T) {
+	oauth, err := NewOAuthClient()
+	require.NoError(t, err)
+	maxToken := loginAs(t, oauth, co.UserMax)
+
+	offerURI, err := oauth.CreateCredentialOffer(maxToken.AccessToken, "natural_person_sd", co.UserAlice)
+	require.NoError(t, err)
+	require.Equal(t, testIssuer+"/credential-offer", offerURI.Issuer)
+	require.NotEmpty(t, offerURI.Nonce)
+
+	for range 2 {
+		offer, err := oauth.FetchCredentialOffer(offerURI.Nonce)
+		require.NoError(t, err)
+		require.Equal(t, testIssuer, offer.CredentialIssuer)
+		require.Equal(t, []string{"natural_person_sd"}, offer.CredentialConfigurationIds)
+		require.NotNil(t, offer.Grants.AuthorizationCode)
+		require.NotEmpty(t, offer.Grants.AuthorizationCode.IssuerState)
+		require.Nil(t, offer.Grants.PreAuthorizedCode)
+	}
+
+	_, err = oauth.FetchCredentialOffer("unknown:nonce")
+	require.ErrorContains(t, err, "404")
+}
+
+// TestCreateCredentialOfferRejections confirms an offer isn't created for
+// a caller without the offer-create permission (alice), for a
+// pre-authorized_code grant, or for an unknown credential configuration.
+func TestCreateCredentialOfferRejections(t *testing.T) {
+	oauth, err := NewOAuthClient()
+	require.NoError(t, err)
+
+	aliceToken := loginAs(t, oauth, co.UserAlice)
+	_, err = oauth.CreateCredentialOffer(aliceToken.AccessToken, "natural_person_sd", co.UserAlice)
+	require.ErrorContains(t, err, "403")
+
+	maxToken := loginAs(t, oauth, co.UserMax)
+	_, err = authServer.CreateCredentialOffer(maxToken.AccessToken, "natural_person_sd", co.UserAlice, true, false)
+	require.ErrorContains(t, err, "only authorization_code")
+	_, err = oauth.CreateCredentialOffer(maxToken.AccessToken, "unknown", co.UserAlice)
+	require.ErrorContains(t, err, "not found")
+}
+
+// TestCredentialOfferRedemption has max create an authorization_code
+// offer for alice, then redeems it via its issuer_state: an unknown
+// issuer_state, or a login by anyone but alice, gets no authorization
+// code; alice's login does, and exchanging it grants the offered
+// configuration and redeems the offer, which then no longer resolves.
+func TestCredentialOfferRedemption(t *testing.T) {
+	oauth, err := NewOAuthClient()
+	require.NoError(t, err)
+	maxToken := loginAs(t, oauth, co.UserMax)
+
+	offerURI, err := oauth.CreateCredentialOffer(maxToken.AccessToken, "natural_person_jwt", co.UserAlice)
+	require.NoError(t, err)
+	offer, err := oauth.FetchCredentialOffer(offerURI.Nonce)
+	require.NoError(t, err)
+	issuerState := offer.Grants.AuthorizationCode.IssuerState
+
+	_, err = oauth.WithIssuerState("unknown:state").Authorize(co.UserAlice, co.UserPassword)
+	require.Error(t, err)
+	_, err = oauth.WithIssuerState(issuerState).Authorize(co.UserMax, co.UserPassword)
+	require.ErrorContains(t, err, `credential offer is not for "max"`)
+
+	token := loginAs(t, oauth.WithIssuerState(issuerState), co.UserAlice)
+	require.Equal(t, []protocol.AuthorizationDetail{
+		protocol.NewAuthorizationDetail(protocol.AuthorizationDetailTypeOpenIdCredential, "natural_person_jwt", []string{"natural_person_jwt_0000"}),
+	}, token.AuthorizationDetails)
+
+	_, err = oauth.FetchCredentialOffer(offerURI.Nonce)
+	require.ErrorContains(t, err, "404")
 }
 
 // TestOAuthAuthorization drives this server's own Authorization Code flow
 // as Alice's holder would — POST /authorize with her credentials, redeem
 // the resulting code at /token — and expects back an access_token plus an
-// id_token that verifies against this server's own /jwks.json.
+// id_token that verifies against this server's own /jwks.json, carrying
+// her username as sub, and as preferred_username only when the scope
+// includes "profile".
 func TestOAuthAuthorization(t *testing.T) {
+	for _, scope := range []string{"openid", "openid profile"} {
+		t.Run(scope, func(t *testing.T) {
+			oauth, err := NewOAuthClient()
+			require.NoError(t, err)
+			oauth.WithScope(scope)
 
-	oauth, err := NewOAuthClient()
-	require.NoError(t, err)
+			code, err := oauth.Authorize(co.UserAlice, co.UserPassword)
+			require.NoError(t, err)
 
-	code, err := oauth.Authorize(co.UserAlice, co.UserPassword)
-	require.NoError(t, err)
+			token, err := oauth.ExchangeCode(code)
+			require.NoError(t, err)
+			require.NotEmpty(t, token.AccessToken)
+			require.NotEmpty(t, token.IdToken)
+			require.NotEmpty(t, token.RefreshToken)
 
-	token, err := oauth.ExchangeCode(code)
-	require.NoError(t, err)
-	require.NotEmpty(t, token.AccessToken)
-	require.NotEmpty(t, token.IdToken)
-	require.NotEmpty(t, token.RefreshToken)
-
-	jwks, err := oauth.FetchJWKS()
-	require.NoError(t, err)
-	claims, err := co.VerifyJWT(token.IdToken, jwks)
-	require.NoError(t, err)
-	require.Equal(t, testIssuer, claims["iss"])
-	require.Equal(t, co.UserAlice, claims["sub"])
+			jwks, err := oauth.FetchJWKS()
+			require.NoError(t, err)
+			claims, err := co.VerifyJWT(token.IdToken, jwks)
+			require.NoError(t, err)
+			require.Equal(t, testIssuer, claims["iss"])
+			require.Equal(t, co.UserAlice, claims["sub"])
+			if scope == "openid profile" {
+				require.Equal(t, co.UserAlice, claims["preferred_username"])
+			} else {
+				require.NotContains(t, claims, "preferred_username")
+			}
+		})
+	}
 }
 
 // TestRefreshAccessToken drives the refresh_token grant end to end over
@@ -144,6 +233,30 @@ func TestLogout(t *testing.T) {
 
 	_, err = authServer.ReadSubjectsKeyValueClaims(token.AccessToken)
 	require.Error(t, err)
+}
+
+// TestSubjectClaims reads alice's claim values through each claims mapper
+// type with her own Vault token — the kv mapper from her subjects record,
+// the entity-metadata mapper from her Identity entity — both carrying her
+// id, names, and email.
+func TestSubjectClaims(t *testing.T) {
+	aliceToken, err := vault.UserpassLogin(co.UserAlice, co.UserPassword)
+	require.NoError(t, err)
+	session := NewSession(co.UserAlice, aliceToken, "client", "redirect", "", time.Minute)
+
+	for _, mapper := range []co.ClaimsMapperConfig{
+		{Type: co.ClaimsMapperKv, Path: vault.SecretsPathSubjects},
+		{Type: co.ClaimsMapperEntityMetadata},
+	} {
+		t.Run(mapper.Type, func(t *testing.T) {
+			claims, err := authServer.subjectClaims(session, co.CredentialConfig{Id: "natural_person_sd", ClaimsMapper: mapper})
+			require.NoError(t, err)
+			require.Equal(t, "Alice", claims["firstName"])
+			require.Equal(t, "Wonderland", claims["familyName"])
+			require.Equal(t, "alice@email.com", claims["email"])
+			require.Equal(t, co.UserAlice, claims["id"])
+		})
+	}
 }
 
 // TestUserInfoClaims resolves an access token back to Alice's claims,
@@ -384,46 +497,6 @@ func TestKeyValueDataAccess(t *testing.T) {
 	require.Equal(t, "alice@email.com", claims["email"])
 }
 
-// TestCrossEntityDataAccess mirrors pkg/vault's TestCrossEntityDataAccess
-// through the oauth proxy: Max (the issuer) writes an offer to Alice's
-// offer path using their own oauth-proxy access token, and Alice reads it
-// back with hers — authServer translates each token to the real Vault
-// token backing it, and the same Vault ACLs as the native path enforce who
-// may read/write which path.
-func TestCrossEntityDataAccess(t *testing.T) {
-	oauth, err := NewOAuthClient()
-	require.NoError(t, err)
-
-	// Max writes an offer to Alice's offer path.
-	code, err := oauth.Authorize(co.UserMax, co.UserPassword)
-	require.NoError(t, err)
-	maxToken, err := oauth.ExchangeCode(code)
-	require.NoError(t, err)
-
-	offer := map[string]any{"message": "You have a pending credential offer", "issuedBy": co.UserMax}
-	err = authServer.WriteKeyValueClaims(maxToken.AccessToken, vault.SecretsPathOffers, co.UserAlice, offer)
-	require.NoError(t, err)
-
-	// Max cannot read the offer back themself.
-	_, err = authServer.ReadKeyValueClaims(maxToken.AccessToken, vault.SecretsPathOffers, co.UserAlice)
-	require.Error(t, err)
-
-	// Alice reads the offer using her own oauth-proxy access token.
-	code, err = oauth.Authorize(co.UserAlice, co.UserPassword)
-	require.NoError(t, err)
-	aliceToken, err := oauth.ExchangeCode(code)
-	require.NoError(t, err)
-
-	claims, err := authServer.ReadKeyValueClaims(aliceToken.AccessToken, vault.SecretsPathOffers, co.UserAlice)
-	require.NoError(t, err)
-	require.Equal(t, offer["message"], claims["message"])
-	require.Equal(t, offer["issuedBy"], claims["issuedBy"])
-
-	// Alice cannot write to her own offer path.
-	err = authServer.WriteKeyValueClaims(aliceToken.AccessToken, vault.SecretsPathOffers, co.UserAlice, offer)
-	require.Error(t, err)
-}
-
 // Private ---------------------------------------------------------------------------------------------------------------
 
 // buildTestKeyProof builds a holder's self-signed OID4VCI key-proof JWT —
@@ -452,4 +525,14 @@ func buildTestKeyProof(t *testing.T, holderKey any, clientId, audience, nonce st
 func digestDisclosure(encoded string) string {
 	sum := sha256.Sum256([]byte(encoded))
 	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+// loginAs drives the Authorization Code flow for username through oauth
+// and returns the resulting tokens.
+func loginAs(t *testing.T, oauth *OAuthClient, username string) *protocol.TokenResponse {
+	code, err := oauth.Authorize(username, co.UserPassword)
+	require.NoError(t, err)
+	token, err := oauth.ExchangeCode(code)
+	require.NoError(t, err)
+	return token
 }

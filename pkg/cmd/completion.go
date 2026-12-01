@@ -2,6 +2,8 @@ package cmd
 
 import (
 	"fmt"
+	"sort"
+	"strings"
 
 	"github.com/spf13/cobra"
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/holder"
@@ -32,6 +34,65 @@ func completeClientId(cmd *cobra.Command, args []string, toComplete string) ([]s
 		}
 	}
 	return clients, cobra.ShellCompDirectiveNoFileComp
+}
+
+// completeCredentialConfigurationId offers cmd's resolved issuer's
+// credential configuration ids, fetched live from its OID4VCI credential
+// issuer metadata, as completions for --credential-configuration.
+func completeCredentialConfigurationId(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+	alias, _ := cmd.Flags().GetString("issuer")
+	metadata, err := holder.CredentialIssuerMetadata(alias)
+	if err != nil {
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	}
+
+	ids := make([]string, 0, len(metadata.CredentialConfigurationsSupported))
+	for id := range metadata.CredentialConfigurationsSupported {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids, cobra.ShellCompDirectiveNoFileComp
+}
+
+// completeCredentialOffer offers the indexes of cmd's resolved issuer's
+// held credential offers, as "show offers" indexes them, described by
+// their holding user and offered credential configurations, as
+// completions for vc redeem's positional argument.
+func completeCredentialOffer(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+	if len(args) > 0 {
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	}
+	issuer, err := resolveCompletionIssuer(cmd)
+	if err != nil {
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	}
+
+	var indexes []string
+	for i, held := range issuer.CredentialOffers() {
+		ids := strings.Join(held.Value.CredentialConfigurationIds, ",")
+		indexes = append(indexes, fmt.Sprintf("%d\t%s %s", i+1, held.Username, ids))
+	}
+	return indexes, cobra.ShellCompDirectiveNoFileComp
+}
+
+// completeCredentialOfferURI offers the indexes of cmd's resolved
+// issuer's held credential offer uris, as "show offers" indexes them,
+// described by their holding user, as completions for "offer get"'s
+// positional argument.
+func completeCredentialOfferURI(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+	if len(args) > 0 {
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	}
+	issuer, err := resolveCompletionIssuer(cmd)
+	if err != nil {
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	}
+
+	var indexes []string
+	for i, held := range issuer.CredentialOfferURIs() {
+		indexes = append(indexes, fmt.Sprintf("%d\t%s", i+1, held.Username))
+	}
+	return indexes, cobra.ShellCompDirectiveNoFileComp
 }
 
 // completeCredentialIdentifier offers cmd's resolved user's credential

@@ -11,8 +11,8 @@ import (
 
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
-
 	co "github.com/tdiesler/nessus-oid4vc-go/pkg/common"
+	"github.com/tdiesler/nessus-oid4vc-go/pkg/protocol"
 )
 
 // Functions ---------------------------------------------------------------------------------------------------------
@@ -50,11 +50,7 @@ func fetchCredential(credentialEndpoint, accessToken, clientId, issuerURL, crede
 		return "", err
 	}
 
-	reqBody := credentialRequest{
-		CredentialIdentifier: credentialIdentifier,
-	}
-	reqBody.Proofs.Jwt = []string{proof}
-	data, err := json.Marshal(reqBody)
+	data, err := json.Marshal(protocol.NewCredentialRequest(credentialIdentifier, proof))
 	if err != nil {
 		return "", fmt.Errorf("marshal credential request: %w", err)
 	}
@@ -80,7 +76,7 @@ func fetchCredential(credentialEndpoint, accessToken, clientId, issuerURL, crede
 		return "", fmt.Errorf("fetch credential: %s: %s", resp.Status, respBody)
 	}
 
-	var cred credentialResponse
+	var cred protocol.CredentialResponse
 	if err := json.Unmarshal(respBody, &cred); err != nil {
 		return "", fmt.Errorf("fetch credential: decode response: %w", err)
 	}
@@ -96,32 +92,9 @@ func fetchCredential(credentialEndpoint, accessToken, clientId, issuerURL, crede
 func fetchNonce(nonceEndpoint, accessToken string) (string, error) {
 	req := co.HttpPostRequest{Endpoint: nonceEndpoint}
 	req.WithBearerAuth(accessToken)
-	body, err := req.Post[nonceResponse](http.DefaultClient, url.Values{})
+	body, err := req.Post[protocol.NonceResponse](http.DefaultClient, url.Values{})
 	if err != nil {
 		return "", fmt.Errorf("fetch nonce: %w", err)
 	}
 	return body.CNonce, nil
-}
-
-// credentialRequest is the OID4VCI Credential Request body: a single proof
-// naming either a specific credential_identifier (from
-// authorization_details) or a credential_configuration_id.
-type credentialRequest struct {
-	CredentialIdentifier      string `json:"credential_identifier,omitempty"`
-	CredentialConfigurationId string `json:"credential_configuration_id,omitempty"`
-	Proofs                    struct {
-		Jwt []string `json:"jwt"`
-	} `json:"proofs"`
-}
-
-// credentialResponse is the OID4VCI Credential Response body.
-type credentialResponse struct {
-	Credentials []struct {
-		Credential string `json:"credential"`
-	} `json:"credentials"`
-}
-
-// nonceResponse is the OID4VCI Nonce Response body.
-type nonceResponse struct {
-	CNonce string `json:"c_nonce"`
 }

@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	co "github.com/tdiesler/nessus-oid4vc-go/pkg/common"
+	"github.com/tdiesler/nessus-oid4vc-go/pkg/protocol"
 )
 
 // Well-known suffixes to try, in order. OpenID Connect Discovery 1.0 and
@@ -30,7 +31,7 @@ func NewWellKnownAccessor() (*WellKnownAccessor, error) {
 
 // AuthorizationServerMetadata fetches issuer's metadata document, trying each well-known
 // suffix in turn and returning the first one found.
-func (d *WellKnownAccessor) AuthorizationServerMetadata() (*co.AuthorizationServerMetadata, error) {
+func (d *WellKnownAccessor) AuthorizationServerMetadata() (*protocol.AuthorizationServerMetadata, error) {
 	cfg, err := co.GetAppConfig()
 	if err != nil {
 		return nil, err
@@ -39,7 +40,7 @@ func (d *WellKnownAccessor) AuthorizationServerMetadata() (*co.AuthorizationServ
 	for _, suffix := range wellKnownSuffixes {
 		issuer := "/v1/identity/oidc/provider/" + cfg.OidcProvider
 		req := co.NewHttpGetRequest(cfg.VaultAddr + issuer + suffix)
-		metadata, err := req.Fetch[co.AuthorizationServerMetadata](d.httpClient)
+		metadata, err := req.Fetch[protocol.AuthorizationServerMetadata](d.httpClient)
 		if err != nil {
 			lastErr = err
 			continue

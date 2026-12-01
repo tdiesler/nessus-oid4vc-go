@@ -9,6 +9,7 @@ import (
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jose-util/generator"
 	"github.com/stretchr/testify/require"
+	"github.com/tdiesler/nessus-oid4vc-go/pkg/protocol"
 )
 
 func TestConnectionAddHolderKey(t *testing.T) {
@@ -44,8 +45,8 @@ func TestConnectionRoundTripsThroughJSON(t *testing.T) {
 
 	conn := NewConnection("test-client").
 		WithToken(NewToken("access-token", "refresh-token", time.Now().Truncate(time.Second)))
-	conn.AuthorizationDetails = []AuthorizationDetail{
-		NewAuthorizationDetail("openid_credential", "oid4vc_natural_person_sd", []string{"oid4vc_natural_person_sd_0000"}),
+	conn.AuthorizationDetails = []protocol.AuthorizationDetail{
+		protocol.NewAuthorizationDetail("openid_credential", "oid4vc_natural_person_sd", []string{"oid4vc_natural_person_sd_0000"}),
 	}
 	conn.Keys = []jose.JSONWebKey{{Key: privateKey, KeyID: "es256#1", Algorithm: "ES256", Use: "sig"}}
 

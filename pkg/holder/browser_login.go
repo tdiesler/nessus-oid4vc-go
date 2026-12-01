@@ -15,6 +15,7 @@ import (
 
 	"github.com/chromedp/chromedp"
 	co "github.com/tdiesler/nessus-oid4vc-go/pkg/common"
+	"github.com/tdiesler/nessus-oid4vc-go/pkg/protocol"
 )
 
 // BrowserLogin ===========================================================================================================
@@ -24,29 +25,21 @@ import (
 // either headlessly, filling in the form via chromedp, or interactively, by
 // opening the system browser and letting the user complete it themselves.
 // Either way, the resulting code comes back over the same local HTTP
-// listener bound to RedirectUri, which must already be a registered
-// redirect URI on the client — not urn:ietf:wg:oauth:2.0:oob.
+// listener bound to Request's RedirectUri, which must already be a
+// registered redirect URI on the client — not urn:ietf:wg:oauth:2.0:oob.
 type BrowserLogin struct {
-	AuthorizationEndpoint string
-	ClientId              string
-	RedirectUri           string
-	Scope                 string
+	Request *protocol.AuthorizationRequest
 }
 
-// NewBrowserLogin constructs a BrowserLogin against authorizationEndpoint.
-func NewBrowserLogin(authorizationEndpoint, clientId, redirectUri, scope string) *BrowserLogin {
-	return &BrowserLogin{
-		AuthorizationEndpoint: authorizationEndpoint,
-		ClientId:              clientId,
-		RedirectUri:           redirectUri,
-		Scope:                 scope,
-	}
+// NewBrowserLogin constructs a BrowserLogin completing request.
+func NewBrowserLogin(request *protocol.AuthorizationRequest) *BrowserLogin {
+	return &BrowserLogin{Request: request}
 }
 
 // Headless completes the request without user interaction, filling in the
 // login form in a headless Chromium via chromedp.
 func (b *BrowserLogin) Headless(username, password string) (string, error) {
-	listener, err := newCallbackListener(b.RedirectUri)
+	listener, err := newCallbackListener(b.Request.RedirectUri)
 	if err != nil {
 		return "", err
 	}
@@ -67,7 +60,7 @@ func (b *BrowserLogin) Headless(username, password string) (string, error) {
 	const passwordField = `input[name="password"]`
 	const submitControl = `button[type="submit"], input[type="submit"]`
 
-	if err := chromedp.Do(ctx, chromedp.Navigate(b.authorizeUrl())); err != nil {
+	if err := chromedp.Do(ctx, chromedp.Navigate(b.Request.ToRequestUrl())); err != nil {
 		return "", fmt.Errorf("load login page: %w", err)
 	}
 
@@ -108,14 +101,14 @@ func (b *BrowserLogin) Headless(username, password string) (string, error) {
 // Interactive completes the request by opening the system's default
 // browser and waiting for the user to log in themselves.
 func (b *BrowserLogin) Interactive() (string, error) {
-	listener, err := newCallbackListener(b.RedirectUri)
+	listener, err := newCallbackListener(b.Request.RedirectUri)
 	if err != nil {
 		return "", err
 	}
 	defer listener.Close()
 
-	authUrl := b.authorizeUrl()
-	if err := openSystemBrowser(authUrl); err != nil {
+	authUrl := b.Request.ToRequestUrl()
+	if err := OpenWithSystem(authUrl); err != nil {
 		fmt.Println("Open this URL in your browser to log in:")
 		fmt.Println(authUrl)
 	} else {
@@ -128,18 +121,6 @@ func (b *BrowserLogin) Interactive() (string, error) {
 }
 
 // Private -------------------------------------------------------------------------------------------------------------
-
-// authorizeUrl renders b as the URL a user-agent is sent to.
-func (b *BrowserLogin) authorizeUrl() string {
-	q := url.Values{}
-	q.Set("response_type", "code")
-	q.Set("client_id", b.ClientId)
-	q.Set("redirect_uri", b.RedirectUri)
-	if b.Scope != "" {
-		q.Set("scope", b.Scope)
-	}
-	return b.AuthorizationEndpoint + "?" + q.Encode()
-}
 
 // loginRejected reports whether ctx's page shows the login form again with
 // an empty password field — the server rejecting the submitted
@@ -255,8 +236,9 @@ func chromeExecPath() string {
 	return ""
 }
 
-// openSystemBrowser opens targetUrl in the user's default browser.
-func openSystemBrowser(targetUrl string) error {
+// OpenWithSystem opens targetUrl — a URL or a local file path — with the
+// system's default handler for it, e.g. the default browser or image viewer.
+func OpenWithSystem(targetUrl string) error {
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "darwin":

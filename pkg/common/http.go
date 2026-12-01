@@ -53,16 +53,30 @@ func (r *HttpGetRequest) WithParam(key, value string) *HttpGetRequest {
 	return r
 }
 
-// Fetch executes a GET of r.Endpoint with r.Params appended as a query
-// string (merged with any query string r.Endpoint already has),
-// authenticating with HTTP Basic auth when r.Authorization is non-empty,
-// and JSON-decodes a 2xx response as T.
+// Fetch executes a GET of r.Endpoint (see FetchBytes) and JSON-decodes
+// the response body as T.
 func (r *HttpGetRequest) Fetch[T any](httpClient *http.Client) (T, error) {
 	var result T
 
+	body, err := r.FetchBytes(httpClient)
+	if err != nil {
+		return result, err
+	}
+
+	if err := json.Unmarshal(body, &result); err != nil {
+		return result, fmt.Errorf("GET %s: decode response: %w", r.Endpoint, err)
+	}
+	return result, nil
+}
+
+// FetchBytes executes a GET of r.Endpoint with r.Params appended as a
+// query string (merged with any query string r.Endpoint already has),
+// sending r.Authorization when non-empty, and returns a 200 response's raw
+// body.
+func (r *HttpGetRequest) FetchBytes(httpClient *http.Client) ([]byte, error) {
 	u, err := url.Parse(r.Endpoint)
 	if err != nil {
-		return result, fmt.Errorf("parse endpoint %q: %w", r.Endpoint, err)
+		return nil, fmt.Errorf("parse endpoint %q: %w", r.Endpoint, err)
 	}
 	if len(r.Params) > 0 {
 		q := u.Query()
@@ -76,7 +90,7 @@ func (r *HttpGetRequest) Fetch[T any](httpClient *http.Client) (T, error) {
 
 	req, err := http.NewRequest(http.MethodGet, u.String(), nil)
 	if err != nil {
-		return result, err
+		return nil, err
 	}
 	if r.Authorization != "" {
 		req.Header.Set("Authorization", r.Authorization)
@@ -84,19 +98,18 @@ func (r *HttpGetRequest) Fetch[T any](httpClient *http.Client) (T, error) {
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return result, err
+		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("GET %s: read response: %w", u.String(), err)
+	}
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return result, fmt.Errorf("GET %s: %s: %s", u.String(), resp.Status, body)
+		return nil, fmt.Errorf("GET %s: %s: %s", u.String(), resp.Status, body)
 	}
-
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return result, fmt.Errorf("GET %s: decode response: %w", u.String(), err)
-	}
-	return result, nil
+	return body, nil
 }
 
 // HttpPostRequest =====================================================================================================

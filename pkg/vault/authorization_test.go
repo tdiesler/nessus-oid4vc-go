@@ -51,44 +51,22 @@ func TestKeyValueDataAccess(t *testing.T) {
 	require.Equal(t, "alice@email.com", claims["email"])
 }
 
-// TestCrossEntityDataAccess demonstrates cross-entity data delivery: Max (the
-// issuer) writes an offer to Alice's dedicated offer path, and Alice reads
-// it back with her own login token — no delegated minting involved on the
-// read side.
-//
-// This relies on two policies: Alice's templated subject-self policy,
-// extended to read her own secret/data/offers/<name>
-// path, and max's literal subject-offer-write-alice policy, granting write
-// (not read) on that same path for Alice specifically. A writer can never
-// get a templated grant onto someone else's path — {{identity.entity.name}}
-// only ever resolves to the caller's own identity — so every cross-entity
-// write grant is necessarily a literal, per-subject policy rather than a
-// templated one.
-func TestCrossEntityDataAccess(t *testing.T) {
+// TestOfferPermission confirms the offer-creation permission is a Vault ACL
+// decision on OfferPermissionPath: max, the offer issuer, holds "create"
+// on it for alice's credentials; alice, a holder, holds nothing there.
+func TestOfferPermission(t *testing.T) {
+	path := OfferPermissionPath(co.UserAlice, "natural_person_sd")
+	authorization := NewAuthorizationAccessor()
 
-	// Max writes an offer to Alice's offer path.
 	maxToken, err := UserpassLogin(co.UserMax, co.UserPassword)
 	require.NoError(t, err)
-
-	kvAccessor := NewKeyValueAccessor()
-	offer := map[string]any{"message": "You have a pending credential offer", "issuedBy": co.UserMax}
-	err = kvAccessor.WriteKeyValueClaims(maxToken, SecretsPathOffers, co.UserAlice, offer)
+	capabilities, err := authorization.Capabilities(maxToken, path)
 	require.NoError(t, err)
+	require.Contains(t, capabilities, "create")
 
-	// Max cannot read the offer back themself.
-	_, err = kvAccessor.ReadKeyValueClaims(maxToken, SecretsPathOffers, co.UserAlice)
-	require.Error(t, err)
-
-	// Alice reads the offer using her own existing login token.
 	aliceToken, err := UserpassLogin(co.UserAlice, co.UserPassword)
 	require.NoError(t, err)
-
-	read, err := kvAccessor.ReadKeyValueClaims(aliceToken, SecretsPathOffers, co.UserAlice)
+	capabilities, err = authorization.Capabilities(aliceToken, path)
 	require.NoError(t, err)
-	require.Equal(t, offer["message"], read["message"])
-	require.Equal(t, offer["issuedBy"], read["issuedBy"])
-
-	// Alice cannot write to her own offer path.
-	err = kvAccessor.WriteKeyValueClaims(aliceToken, SecretsPathOffers, co.UserAlice, offer)
-	require.Error(t, err)
+	require.NotContains(t, capabilities, "create")
 }

@@ -3,72 +3,10 @@ package oauth
 import (
 	"fmt"
 	"net/http"
-	"net/url"
 
-	co "github.com/tdiesler/nessus-oid4vc-go/pkg/common"
+	"github.com/tdiesler/nessus-oid4vc-go/pkg/protocol"
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/vault"
 )
-
-// OAuth TokenRequest ==================================================================================================
-
-// TokenRequest is an OAuth 2.0 Access Token Request for the Authorization
-// Code grant (RFC 6749 §4.1.3), authenticated with the client's credentials
-// (RFC 6749 §2.3.1's "client_secret_basic" method).
-type TokenRequest struct {
-	co.HttpPostRequest
-	Code         string
-	ClientId     string
-	ClientSecret string
-	GrantType    string
-	RedirectUri  string
-}
-
-// NewTokenRequest constructs an TokenRequest for the Authorization Code
-// grant against endpoint, authenticating as clientId/clientSecret.
-func NewTokenRequest(endpoint, code, redirectUri, clientId, clientSecret string) *TokenRequest {
-	return &TokenRequest{
-		Endpoint:     endpoint,
-		GrantType:    "authorization_code",
-		Code:         code,
-		RedirectUri:  redirectUri,
-		ClientId:     clientId,
-		ClientSecret: clientSecret,
-	}
-}
-
-// Send performs the Access Token Request and returns the resulting tokens.
-func (r *TokenRequest) Send(httpClient *http.Client) (*TokenResponse, error) {
-
-	// Build the Access Token Request's form body.
-	form := url.Values{}
-	form.Set("grant_type", r.GrantType)
-	form.Set("code", r.Code)
-	form.Set("redirect_uri", r.RedirectUri)
-
-	// Authenticate as the client, when credentials are available.
-	if r.ClientId != "" && r.ClientSecret != "" {
-		r.WithBasicAuth(r.ClientId, r.ClientSecret)
-	}
-
-	// Redeem the code.
-	token, err := r.Post[TokenResponse](httpClient, form)
-	if err != nil {
-		return nil, err
-	}
-
-	return &token, nil
-}
-
-// OAuth TokenResponse =================================================================================================
-
-// TokenResponse is an OAuth 2.0 Access Token Response (RFC 6749 §4.1.4 /
-// §5.1), returned by the authorization server's token endpoint.
-type TokenResponse struct {
-	AccessToken string `json:"access_token"`
-	TokenType   string `json:"token_type"`
-	IdToken     string `json:"id_token"`
-	ExpiresIn   int    `json:"expires_in"`
-}
 
 // OAuth TokenAccessor =================================================================================================
 
@@ -93,7 +31,7 @@ func NewTokenAccessor() (*TokenAccessor, error) {
 
 // ExchangeAuthorizationCode redeems code for tokens at the named OIDC
 // client's discovered authorization server token endpoint.
-func (a *TokenAccessor) ExchangeAuthorizationCode(clientName, code, redirectUri string) (*TokenResponse, error) {
+func (a *TokenAccessor) ExchangeAuthorizationCode(clientName, code, redirectUri string) (*protocol.TokenResponse, error) {
 
 	// Discover the token endpoint.
 	discovery, err := NewWellKnownAccessor()
@@ -116,6 +54,6 @@ func (a *TokenAccessor) ExchangeAuthorizationCode(clientName, code, redirectUri 
 	}
 
 	// Redeem the code.
-	req := NewTokenRequest(metadata.TokenEndpoint, code, redirectUri, clientId, clientSecret)
+	req := protocol.NewTokenRequest(metadata.TokenEndpoint, code, redirectUri, clientId, clientSecret)
 	return req.Send(a.httpClient)
 }

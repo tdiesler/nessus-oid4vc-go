@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strconv"
+	"strings"
 
 	"github.com/spf13/cobra"
 	co "github.com/tdiesler/nessus-oid4vc-go/pkg/common"
@@ -23,6 +24,7 @@ func NewShowCmd() *cobra.Command {
 	cmd.AddCommand(NewShowOpenIDConfigurationCmd())
 	cmd.AddCommand(NewShowLoginCmd())
 	cmd.AddCommand(NewShowKeysCmd())
+	cmd.AddCommand(NewShowOffersCmd())
 	cmd.AddCommand(NewShowVcsCmd())
 	cmd.AddCommand(NewShowVcCmd())
 	return cmd
@@ -189,6 +191,66 @@ func NewShowKeysCmd() *cobra.Command {
 	bindRootOpts(cmd, &opts.RootOpts)
 	cmd.Flags().StringVar(&opts.User, "user", "", "Username (default: the issuer's default user)")
 	_ = cmd.RegisterFlagCompletionFunc("user", completeUsername)
+	return cmd
+}
+
+// ShowOffersOpts =============================================================================================================
+
+// ShowOffersOpts holds show offers' flag values. It embeds RootOpts for
+// Issuer, shared with every subcommand.
+type ShowOffersOpts struct {
+	RootOpts
+}
+
+// NewShowOffersOpts constructs a ShowOffersOpts.
+func NewShowOffersOpts() *ShowOffersOpts {
+	return &ShowOffersOpts{}
+}
+
+// Run prints the credential offer uris and fetched credential offers held
+// by o.Issuer's users, each as a 1-based indexed list ordered by user,
+// then arrival — the indexes "offer get" accepts for credential offer
+// uris, and "vc redeem --from-offer" for credential offers.
+func (o *ShowOffersOpts) Run() error {
+	w, err := holder.NewWallet(o.Issuer, "")
+	if err != nil {
+		return err
+	}
+
+	offerURIs := w.Issuer().CredentialOfferURIs()
+	offers := w.Issuer().CredentialOffers()
+	if len(offerURIs) == 0 && len(offers) == 0 {
+		fmt.Println("no credential offers")
+		return nil
+	}
+
+	if len(offerURIs) > 0 {
+		fmt.Println("Credential offer uris:")
+		for i, held := range offerURIs {
+			fmt.Printf("%3d  %s  %s\n", i+1, held.Username, held.Value.OfferURI())
+		}
+	}
+	if len(offers) > 0 {
+		fmt.Println("Credential offers:")
+		for i, held := range offers {
+			ids := strings.Join(held.Value.CredentialConfigurationIds, ",")
+			fmt.Printf("%3d  %s  %s  %s\n", i+1, held.Username, ids, held.Value.Grants.Types())
+		}
+	}
+	return nil
+}
+
+// NewShowOffersCmd builds the show offers command.
+func NewShowOffersCmd() *cobra.Command {
+	opts := NewShowOffersOpts()
+	cmd := &cobra.Command{
+		Use:   "offers",
+		Short: "Show the credential offer uris and credential offers held by the issuer's users",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return opts.Run()
+		},
+	}
+	bindRootOpts(cmd, &opts.RootOpts)
 	return cmd
 }
 

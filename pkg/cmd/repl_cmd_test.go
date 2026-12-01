@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 	co "github.com/tdiesler/nessus-oid4vc-go/pkg/common"
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/holder"
+	"github.com/tdiesler/nessus-oid4vc-go/pkg/protocol"
 )
 
 // TestCobraCompletions confirms the REPL's tab-completer (driven by
@@ -54,8 +55,8 @@ func TestCompleteFlagValues(t *testing.T) {
 	conn := holder.NewConnection(issuer.DefaultClient)
 	kid, err := conn.AddHolderKey("es256#1")
 	require.NoError(t, err)
-	conn.AuthorizationDetails = []holder.AuthorizationDetail{
-		holder.NewAuthorizationDetail("openid_credential", "natural_person", []string{"cred-1", "cred-2"}),
+	conn.AuthorizationDetails = []protocol.AuthorizationDetail{
+		protocol.NewAuthorizationDetail("openid_credential", "natural_person", []string{"cred-1", "cred-2"}),
 	}
 	conn.SetCredential("natural_person_sd_0000", "sd-jwt-placeholder")
 	conn.SetCredential("natural_person_jwt_0000", "jwt-placeholder")

@@ -4,7 +4,8 @@ import (
 	"os"
 )
 
-// Fixed by scripts/vault-setup's holder persona.
+// Fixed by scripts/vault-setup's and scripts/keycloak-setup's holder and
+// credential offer issuer personas.
 const (
 	UserAlice    = "alice"
 	UserMax      = "max"

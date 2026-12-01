@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jose-util/generator"
 	co "github.com/tdiesler/nessus-oid4vc-go/pkg/common"
+	"github.com/tdiesler/nessus-oid4vc-go/pkg/protocol"
 )
 
 // Issuer.Type values identifying which backend an Issuer authenticates against.
@@ -147,6 +149,20 @@ func (iss *Issuer) WithAlias(alias string) *Issuer {
 	return iss
 }
 
+// CredentialOfferURIs returns every CredentialOfferURI i's users hold,
+// ordered by username, then arrival — the order and 1-based indexes
+// "show offers" displays and "offer get" accepts.
+func (i *Issuer) CredentialOfferURIs() []Held[*protocol.CredentialOfferURI] {
+	return heldBy(i, func(c *Connection) []*protocol.CredentialOfferURI { return c.CredentialOfferURIs })
+}
+
+// CredentialOffers returns every CredentialOffer i's users hold, ordered
+// by username, then arrival — the order and 1-based indexes
+// "show offers" displays and "vc redeem --from-offer" accepts.
+func (i *Issuer) CredentialOffers() []Held[*protocol.CredentialOffer] {
+	return heldBy(i, func(c *Connection) []*protocol.CredentialOffer { return c.CredentialOffers })
+}
+
 // Private -----------------------------------------------------------------------------------------------------------
 
 // validate checks that i's Type is a known issuer type.
@@ -164,12 +180,14 @@ func (iss *Issuer) validate() error {
 // Connection is one authenticated user's session and credential material
 // within an Issuer.
 type Connection struct {
-	ClientId             string                `json:"clientId"`
-	AuthorizationDetails []AuthorizationDetail `json:"authorization_details,omitempty"`
-	DefaultKey           string                `json:"defaultKey,omitempty"`
-	Keys                 []jose.JSONWebKey     `json:"keys,omitempty"`
-	Credentials          map[string]string     `json:"credentials,omitempty"`
-	Token                *Token                `json:"token,omitempty"`
+	ClientId             string                         `json:"clientId"`
+	AuthorizationDetails []protocol.AuthorizationDetail `json:"authorization_details,omitempty"`
+	DefaultKey           string                         `json:"defaultKey,omitempty"`
+	Keys                 []jose.JSONWebKey              `json:"keys,omitempty"`
+	Credentials          map[string]string              `json:"credentials,omitempty"`
+	CredentialOfferURIs  []*protocol.CredentialOfferURI `json:"credentialOfferUri,omitempty"`
+	CredentialOffers     []*protocol.CredentialOffer    `json:"credentialOffer,omitempty"`
+	Token                *Token                         `json:"token,omitempty"`
 }
 
 // NewConnection constructs a Connection authenticated as clientId.
@@ -178,6 +196,12 @@ func NewConnection(clientId string) *Connection {
 		ClientId:    clientId,
 		Credentials: map[string]string{},
 	}
+}
+
+// AddCredentialOfferURI appends offerURI to c's received
+// CredentialOfferURIs.
+func (c *Connection) AddCredentialOfferURI(offerURI *protocol.CredentialOfferURI) {
+	c.CredentialOfferURIs = append(c.CredentialOfferURIs, offerURI)
 }
 
 // AddHolderKey generates a fresh ES256 holder key for c — named kid if
@@ -223,6 +247,31 @@ func (c *Connection) HolderKey(kid string) (jose.JSONWebKey, error) {
 	return c.Keys[0], nil
 }
 
+// RemoveCredentialOffer removes offer from c's CredentialOffers.
+func (c *Connection) RemoveCredentialOffer(offer *protocol.CredentialOffer) {
+	kept := make([]*protocol.CredentialOffer, 0, len(c.CredentialOffers))
+	for _, held := range c.CredentialOffers {
+		if held != offer {
+			kept = append(kept, held)
+		}
+	}
+	c.CredentialOffers = kept
+}
+
+// ReplaceCredentialOfferURI removes offerURI from c's
+// CredentialOfferURIs and appends offer, fetched from it, to c's
+// CredentialOffers.
+func (c *Connection) ReplaceCredentialOfferURI(offerURI *protocol.CredentialOfferURI, offer *protocol.CredentialOffer) {
+	kept := make([]*protocol.CredentialOfferURI, 0, len(c.CredentialOfferURIs))
+	for _, held := range c.CredentialOfferURIs {
+		if held != offerURI {
+			kept = append(kept, held)
+		}
+	}
+	c.CredentialOfferURIs = kept
+	c.CredentialOffers = append(c.CredentialOffers, offer)
+}
+
 // SetCredential stores credential under key, initializing Credentials if c
 // was loaded from a holder file that omitted it — omitempty drops the
 // "credentials" key entirely once there are none to write.
@@ -237,6 +286,19 @@ func (c *Connection) SetCredential(key, credential string) {
 func (c *Connection) WithToken(token *Token) *Connection {
 	c.Token = token
 	return c
+}
+
+// Held ===================================================================================================================
+
+// Held is a Value held by the issuer user named Username.
+type Held[T any] struct {
+	Username string
+	Value    T
+}
+
+// NewHeld constructs a Held of value by username.
+func NewHeld[T any](username string, value T) Held[T] {
+	return Held[T]{Username: username, Value: value}
 }
 
 // Token ===================================================================================================================
@@ -271,30 +333,26 @@ func (t *Token) ExpiresWithin(d time.Duration) bool {
 	return time.Now().Add(d).After(t.ExpiresAt)
 }
 
-// AuthorizationDetail =====================================================================================================
-
-// AuthorizationDetail is one entry of an OAuth 2.0 Rich Authorization
-// Request authorization_details array (RFC 9396), as returned by an
-// OID4VCI-aware token endpoint.
-type AuthorizationDetail struct {
-	Type                      string   `json:"type"`
-	CredentialConfigurationId string   `json:"credential_configuration_id,omitempty"`
-	CredentialIdentifiers     []string `json:"credential_identifiers,omitempty"`
-	IssuedCredentialId        string   `json:"issued_credential_id,omitempty"`
-}
-
-// NewAuthorizationDetail constructs an AuthorizationDetail of detailType for
-// credentialConfigurationId. IssuedCredentialId is set later, once the
-// token endpoint has actually issued a credential against this detail.
-func NewAuthorizationDetail(detailType, credentialConfigurationId string, credentialIdentifiers []string) AuthorizationDetail {
-	return AuthorizationDetail{
-		Type:                      detailType,
-		CredentialConfigurationId: credentialConfigurationId,
-		CredentialIdentifiers:     credentialIdentifiers,
-	}
-}
-
 // Functions ---------------------------------------------------------------------------------------------------------
+
+// heldBy collects the items items(conn) returns for each of i's users'
+// connections, ordered by username, then by their order in each
+// connection.
+func heldBy[T any](i *Issuer, items func(*Connection) []T) []Held[T] {
+	usernames := make([]string, 0, len(i.Users))
+	for username := range i.Users {
+		usernames = append(usernames, username)
+	}
+	sort.Strings(usernames)
+
+	var held []Held[T]
+	for _, username := range usernames {
+		for _, item := range items(i.Users[username]) {
+			held = append(held, NewHeld(username, item))
+		}
+	}
+	return held
+}
 
 // aliasFromWalletFile derives an issuer's alias from its holder.<alias>.json
 // file name.

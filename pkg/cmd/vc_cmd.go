@@ -5,9 +5,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
+	co "github.com/tdiesler/nessus-oid4vc-go/pkg/common"
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/holder"
 )
 
@@ -18,7 +20,9 @@ func NewVcCmd() *cobra.Command {
 		Use:   "vc",
 		Short: "Manage verifiable credentials",
 	}
-	cmd.AddCommand(NewVcGetCmd())
+	cmd.AddCommand(
+		NewVcGetCmd(),
+		NewVcRedeemCmd())
 	return cmd
 }
 
@@ -39,10 +43,10 @@ func NewVcGetOpts() *VcGetOpts {
 	return &VcGetOpts{}
 }
 
-// Run fetches a credential for o.User against o.Issuer, naming it by
-// o.CredentialIdentifier (from authorization_details captured at login) or
-// o.CredentialConfigurationId, proving possession of a holder key, and
-// stores the result in the holder.
+// Run fetches the credential named o.CredentialIdentifier (from
+// authorization_details captured at login) against o.Issuer with o.User's
+// login session, proving possession of a holder key, and stores the result
+// in the holder.
 func (o *VcGetOpts) Run() error {
 	w, err := holder.NewWallet(o.Issuer, o.User)
 	if err != nil {
@@ -62,7 +66,7 @@ func NewVcGetCmd() *cobra.Command {
 	opts := NewVcGetOpts()
 	cmd := &cobra.Command{
 		Use:   "get",
-		Short: "Fetch a verifiable credential",
+		Short: "Fetch a verifiable credential with a login session",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return opts.Run()
 		},
@@ -74,6 +78,82 @@ func NewVcGetCmd() *cobra.Command {
 	_ = cmd.RegisterFlagCompletionFunc("credential-identifier", completeCredentialIdentifier)
 	_ = cmd.RegisterFlagCompletionFunc("key", completeHolderKey)
 	_ = cmd.RegisterFlagCompletionFunc("user", completeUsername)
+	return cmd
+}
+
+// VcRedeemOpts ============================================================================================================
+
+// VcRedeemOpts holds vc redeem's flag and argument values. It embeds
+// RootOpts for Issuer, shared with every subcommand. FromOffer selects
+// redeeming the held credential offer at Index (0: the only one held).
+type VcRedeemOpts struct {
+	RootOpts
+	FromOffer bool
+	Index     int
+	Key       string
+	Password  string
+	TxCode    string
+}
+
+// NewVcRedeemOpts constructs a VcRedeemOpts.
+func NewVcRedeemOpts() *VcRedeemOpts {
+	return &VcRedeemOpts{}
+}
+
+// Run redeems the held credential offer at index o.Index in "show offers"'
+// listing against o.Issuer for its holding user (see
+// holder.Wallet.GetOfferCredential), proving possession of the holder key
+// o.Key, and prints the issued credential. A pre-authorized_code offer is
+// redeemed with o.TxCode, when it requires one; an authorization_code offer
+// logs its holding user in — headlessly with o.Password, or via the system
+// browser without one.
+func (o *VcRedeemOpts) Run() error {
+	if !o.FromOffer {
+		return fmt.Errorf("--from-offer is required")
+	}
+
+	w, err := holder.NewWallet(o.Issuer, "")
+	if err != nil {
+		return err
+	}
+
+	browser := o.Password == ""
+	username, credentialIdentifier, vc, err := w.GetOfferCredential(o.Index, o.Key, o.TxCode, browser, o.Password)
+	if err != nil {
+		return err
+	}
+
+	iss := w.Issuer().Alias
+	co.InfoF("Fetched credential %q for %q from offer with issuer %q\n", credentialIdentifier, username, iss)
+	return printCredential(vc)
+}
+
+// NewVcRedeemCmd builds the vc redeem command.
+func NewVcRedeemCmd() *cobra.Command {
+	opts := NewVcRedeemOpts()
+	cmd := &cobra.Command{
+		Use:   "redeem --from-offer [index]",
+		Short: "Redeem a held credential offer for a verifiable credential",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) > 0 {
+				n, err := strconv.Atoi(args[0])
+				if err != nil || n < 1 {
+					return fmt.Errorf("invalid credential offer index %q", args[0])
+				}
+				opts.Index = n
+			}
+			return opts.Run()
+		},
+		ValidArgsFunction: completeCredentialOffer,
+	}
+	bindRootOpts(cmd, &opts.RootOpts)
+	cmd.Flags().BoolVar(&opts.FromOffer, "from-offer", false, "Redeem the held credential offer at index from 'show offers' (no index: the only one held)")
+	cmd.Flags().StringVar(&opts.Key, "key", "", "Holder key name (defaults to the holding user's default key)")
+	cmd.Flags().StringVar(&opts.Password, "password", "", "Password for an authorization_code offer's headless login (default: log in via the system browser)")
+	cmd.Flags().StringVar(&opts.TxCode, "tx-code", "", "Transaction code a pre-authorized_code offer requires")
+	_ = cmd.MarkFlagRequired("from-offer")
+	_ = cmd.RegisterFlagCompletionFunc("key", completeHolderKey)
 	return cmd
 }
 

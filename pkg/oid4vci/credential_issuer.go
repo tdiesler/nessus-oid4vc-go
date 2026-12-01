@@ -2,6 +2,7 @@ package oid4vci
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -14,18 +15,24 @@ import (
 	"github.com/go-jose/go-jose/v4/jwt"
 	co "github.com/tdiesler/nessus-oid4vc-go/pkg/common"
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/jwtvc"
+	"github.com/tdiesler/nessus-oid4vc-go/pkg/protocol"
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/sdjwt"
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/vault"
 )
 
 // Default lifetimes for issued authorization codes, access tokens, refresh
-// tokens, and Credential Endpoint nonces.
+// tokens, Credential Endpoint nonces, and credential offers.
 const (
 	codeTTL         = 1 * time.Minute
 	tokenTTL        = 5 * time.Minute
 	refreshTokenTTL = 30 * time.Minute
 	nonceTTL        = 1 * time.Minute
+	offerTTL        = 1 * time.Hour
 )
+
+// errOfferNotPermitted marks CreateCredentialOffer's refusal for a caller
+// lacking the Vault permission to create the requested offer.
+var errOfferNotPermitted = errors.New("not permitted to create this credential offer")
 
 // keyProofType is the typ header OID4VCI requires on a holder's key-proof
 // JWT (§8.2.1.1).
@@ -48,6 +55,7 @@ type CredentialIssuer struct {
 	clients    map[string]*Client
 	sessions   *SessionStore
 	nonces     *NonceStore
+	offers     *OfferStore
 	signer     *TransitSigner
 	listener   net.Listener
 	httpServer *http.Server
@@ -96,6 +104,7 @@ func NewCredentialIssuer(baseUrl string) (*CredentialIssuer, error) {
 		clients:  clients,
 		sessions: NewSessionStore(),
 		nonces:   NewNonceStore(),
+		offers:   NewOfferStore(),
 		listener: listener,
 		signer:   signer,
 	}, nil
@@ -161,10 +170,21 @@ func (ci *CredentialIssuer) AuthorizedCredentialConfigurationId(accessToken, cre
 
 // CompleteLogin authenticates username/password against Vault's userpass
 // auth method on the holder's behalf, and mints a single-use authorization
-// code bound to the resulting Vault token and scope.
-func (ci *CredentialIssuer) CompleteLogin(clientId, redirectUri, scope, username, password string) (string, error) {
+// code bound to the resulting Vault token and scope. With issuerState
+// (OID4VCI §5.1.3), the code is bound to the credential offer carrying it
+// too, and only that offer's target user may log in.
+func (ci *CredentialIssuer) CompleteLogin(clientId, redirectUri, scope, issuerState, username, password string) (string, error) {
 	if _, err := ci.assertClient(clientId, redirectUri); err != nil {
 		return "", err
+	}
+
+	// Resolve the credential offer, if any
+	var offer *OfferState
+	if issuerState != "" {
+		var err error
+		if offer, err = ci.offers.ByIssuerState(issuerState); err != nil {
+			return "", err
+		}
 	}
 
 	vaultToken, err := vault.UserpassLogin(username, password)
@@ -173,7 +193,59 @@ func (ci *CredentialIssuer) CompleteLogin(clientId, redirectUri, scope, username
 	}
 
 	session := NewSession(username, vaultToken, clientId, redirectUri, scope, codeTTL)
+	if offer != nil {
+		if username != offer.TargetUser {
+			return "", fmt.Errorf("credential offer is not for %q", username)
+		}
+		session.WithOfferId(offer.OfferId)
+	}
 	return ci.sessions.IssueCode(session)
+}
+
+// CreateCredentialOffer creates an authorization_code grant credential
+// offer of credentialConfigurationId for targetUser, on behalf of
+// accessToken's holder, and returns its reference: the offer is fetchable
+// at the returned CredentialOfferURI's OfferURI (see ResolveCredentialOffer)
+// until it's redeemed or expires. Vault decides whether the caller may
+// create it: the caller's own Vault token must hold "create" on
+// vault.OfferPermissionPath(targetUser, credentialConfigurationId). Only
+// authorization_code offers are supported, so preAuth and txCode are
+// rejected.
+func (ci *CredentialIssuer) CreateCredentialOffer(accessToken, credentialConfigurationId, targetUser string, preAuth, txCode bool) (*protocol.CredentialOfferURI, error) {
+	session, err := ci.sessions.Session(accessToken)
+	if err != nil {
+		return nil, err
+	}
+	if preAuth || txCode {
+		return nil, fmt.Errorf("only authorization_code credential offers are supported")
+	}
+	if _, ok := ci.cfg.CredentialConfigurationById(credentialConfigurationId); !ok {
+		return nil, fmt.Errorf("credential configuration %q not found", credentialConfigurationId)
+	}
+	if targetUser == "" {
+		return nil, fmt.Errorf("a credential offer requires a target user")
+	}
+
+	// Ask Vault whether the caller may create this offer
+	path := vault.OfferPermissionPath(targetUser, credentialConfigurationId)
+	capabilities, err := vault.NewAuthorizationAccessor().Capabilities(session.VaultToken, path)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.Contains(capabilities, "create") {
+		return nil, fmt.Errorf("%w: %q for %q", errOfferNotPermitted, credentialConfigurationId, targetUser)
+	}
+
+	// Create and store the offer
+	offer, err := NewOfferState(ci.Issuer, []string{credentialConfigurationId}, targetUser, session.Subject, offerTTL)
+	if err != nil {
+		return nil, err
+	}
+	offer.WithAuthorizationCodeGrant().
+		WithAuthorizationDetails(NewAuthorizationDetails([]string{credentialConfigurationId}))
+	ci.offers.Put(offer)
+
+	return protocol.NewCredentialOfferURI(ci.Issuer+"/credential-offer", offer.Nonce), nil
 }
 
 // ExchangeCode redeems code for an access token and a signed id_token,
@@ -185,8 +257,10 @@ func (ci *CredentialIssuer) CompleteLogin(clientId, redirectUri, scope, username
 // 9396 marks authorization_details OPTIONAL in the token response when the
 // credential was requested via scope, but we return it anyway so the
 // holder learns every credential_configuration_id its scope granted,
-// rather than just the one it already knows.
-func (ci *CredentialIssuer) ExchangeCode(code, clientId, redirectUri string) (*TokenResponse, error) {
+// rather than just the one it already knows. A code issued for a
+// credential offer instead grants that offer's authorization_details, and
+// redeems the offer.
+func (ci *CredentialIssuer) ExchangeCode(code, clientId, redirectUri string) (*protocol.TokenResponse, error) {
 	_, err := ci.assertClient(clientId, redirectUri)
 	if err != nil {
 		return nil, err
@@ -201,6 +275,13 @@ func (ci *CredentialIssuer) ExchangeCode(code, clientId, redirectUri string) (*T
 	}
 
 	authorizationDetails := NewAuthorizationDetails(ci.cfg.CredentialConfigurationIdsForScope(session.Scope))
+	if session.OfferId != "" {
+		offer, err := ci.offers.Take(session.OfferId)
+		if err != nil {
+			return nil, err
+		}
+		authorizationDetails = offer.AuthorizationDetails
+	}
 	return ci.issueTokens(session.Subject, session.VaultToken, clientId, redirectUri, session.Scope, authorizationDetails)
 }
 
@@ -231,7 +312,7 @@ func (ci *CredentialIssuer) IssueCredential(accessToken, credentialIdentifier, p
 		return "", err
 	}
 
-	subjectClaims, err := ci.ReadSubjectsKeyValueClaims(accessToken)
+	subjectClaims, err := ci.subjectClaims(session, config)
 	if err != nil {
 		return "", err
 	}
@@ -294,7 +375,7 @@ func (ci *CredentialIssuer) Logout(accessToken string) error {
 // rotated refresh token (RFC 6749 §6), re-validating against the same
 // client the original grant was issued to, and carries forward the same
 // authorization_details the original grant was issued.
-func (ci *CredentialIssuer) RefreshAccessToken(refreshToken, clientId string) (*TokenResponse, error) {
+func (ci *CredentialIssuer) RefreshAccessToken(refreshToken, clientId string) (*protocol.TokenResponse, error) {
 	session, err := ci.sessions.RedeemRefreshToken(refreshToken)
 	if err != nil {
 		return nil, err
@@ -304,19 +385,6 @@ func (ci *CredentialIssuer) RefreshAccessToken(refreshToken, clientId string) (*
 	}
 
 	return ci.issueTokens(session.Subject, session.VaultToken, clientId, session.RedirectUri, session.Scope, session.AuthorizationDetails)
-}
-
-// ReadKeyValueClaims resolves accessToken back to the Vault token it was
-// issued alongside, and reads alias's data from path (e.g.
-// vault.SecretsPathOffers) in Vault KV — accessToken's holder needs read
-// access to that path (ordinarily their own, via the subject-self policy;
-// see WriteKeyValueClaims for the cross-entity write side).
-func (ci *CredentialIssuer) ReadKeyValueClaims(accessToken, path, alias string) (map[string]any, error) {
-	session, err := ci.sessions.Session(accessToken)
-	if err != nil {
-		return nil, err
-	}
-	return vault.NewKeyValueAccessor().ReadKeyValueClaims(session.VaultToken, path, alias)
 }
 
 // ReadSubjectsEntityClaims resolves accessToken back to the Vault token it
@@ -340,6 +408,17 @@ func (ci *CredentialIssuer) ReadSubjectsKeyValueClaims(accessToken string) (map[
 		return nil, err
 	}
 	return vault.NewKeyValueAccessor().ReadSubjectsKeyValueClaims(session.VaultToken, session.Subject)
+}
+
+// ResolveCredentialOffer returns the Credential Offer (OID4VCI §4.1.1)
+// whose credential_offer_uri ends in nonce (OID4VCI §4.1.3). Resolving an
+// offer doesn't consume it.
+func (ci *CredentialIssuer) ResolveCredentialOffer(nonce string) (*protocol.CredentialOffer, error) {
+	offer, err := ci.offers.ByNonce(nonce)
+	if err != nil {
+		return nil, err
+	}
+	return &offer.CredentialOffer, nil
 }
 
 // UserInfo returns the UserInfo claims (OIDC Core §5.3) for accessToken's
@@ -415,20 +494,6 @@ func (ci *CredentialIssuer) VerifyKeyProof(clientId, proofJwt string) (*jose.JSO
 	return holderKey, nil
 }
 
-// WriteKeyValueClaims resolves accessToken back to the Vault token it was
-// issued alongside, and writes data to alias's path — accessToken's holder
-// needs write access to that path (e.g. an issuer's per-subject
-// subject-{path}-write-{alias} policy), not read access to it. This is the
-// delegated, cross-entity half of the mechanism ReadKeyValueClaims reads
-// back from.
-func (ci *CredentialIssuer) WriteKeyValueClaims(accessToken, path, alias string, data map[string]any) error {
-	session, err := ci.sessions.Session(accessToken)
-	if err != nil {
-		return err
-	}
-	return vault.NewKeyValueAccessor().WriteKeyValueClaims(session.VaultToken, path, alias, data)
-}
-
 // Client ===============================================================================================================
 
 // Client is a public OAuth 2.0 client registered with this authorization
@@ -468,7 +533,7 @@ func (ci *CredentialIssuer) assertClient(clientId, redirectUri string) (*Client,
 // subject/clientId/redirectUri/scope, bound to vaultToken and granting
 // authorizationDetails — the shared minting logic behind both ExchangeCode
 // and RefreshAccessToken.
-func (ci *CredentialIssuer) issueTokens(subject string, vaultToken *vault.AccessToken, clientId, redirectUri, scope string, authorizationDetails []AuthorizationDetail) (*TokenResponse, error) {
+func (ci *CredentialIssuer) issueTokens(subject string, vaultToken *vault.AccessToken, clientId, redirectUri, scope string, authorizationDetails []protocol.AuthorizationDetail) (*protocol.TokenResponse, error) {
 	accessSession := NewSession(subject, vaultToken, clientId, redirectUri, scope, tokenTTL).
 		WithAuthorizationDetails(authorizationDetails)
 	accessToken, err := ci.sessions.IssueAccessToken(accessSession)
@@ -483,17 +548,18 @@ func (ci *CredentialIssuer) issueTokens(subject string, vaultToken *vault.Access
 		return nil, err
 	}
 
-	idToken, err := ci.signIdToken(subject, clientId)
+	idToken, err := ci.signIdToken(subject, clientId, scope)
 	if err != nil {
 		return nil, err
 	}
 
-	return NewTokenResponse(accessToken, refreshToken, idToken, tokenTTL, authorizationDetails), nil
+	return protocol.NewTokenResponse(accessToken, refreshToken, idToken, tokenTTL, authorizationDetails), nil
 }
 
 // signIdToken builds and signs a minimal OIDC id_token for subject,
-// audienced to clientId.
-func (ci *CredentialIssuer) signIdToken(subject, clientId string) (string, error) {
+// audienced to clientId — carrying subject as preferred_username too when
+// scope includes "profile" (OIDC Core §5.4).
+func (ci *CredentialIssuer) signIdToken(subject, clientId, scope string) (string, error) {
 	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: ci.signer}, &jose.SignerOptions{})
 	if err != nil {
 		return "", fmt.Errorf("build id_token signer: %w", err)
@@ -508,67 +574,51 @@ func (ci *CredentialIssuer) signIdToken(subject, clientId string) (string, error
 		Expiry:   jwt.NewNumericDate(now.Add(tokenTTL)),
 	}
 
-	idToken, err := jwt.Signed(signer).Claims(claims).Serialize()
+	builder := jwt.Signed(signer).Claims(claims)
+	if slices.Contains(strings.Fields(scope), "profile") {
+		builder = builder.Claims(map[string]any{"preferred_username": subject})
+	}
+	idToken, err := builder.Serialize()
 	if err != nil {
 		return "", fmt.Errorf("sign id_token: %w", err)
 	}
 	return idToken, nil
 }
 
-// TokenResponse ==============================================================================================================
-
-// TokenResponse is an OAuth 2.0 / OIDC Access Token Response (RFC 6749
-// §4.1.4, OIDC Core 1.0 §3.1.3.3), returned by this server's token
-// endpoint, extended with OID4VCI's authorization_details (§6.2) naming
-// the credential(s) the holder is now entitled to request.
-type TokenResponse struct {
-	AccessToken          string                `json:"access_token"`
-	TokenType            string                `json:"token_type"`
-	IdToken              string                `json:"id_token"`
-	RefreshToken         string                `json:"refresh_token,omitempty"`
-	ExpiresIn            int                   `json:"expires_in"`
-	AuthorizationDetails []AuthorizationDetail `json:"authorization_details,omitempty"`
-}
-
-// NewTokenResponse constructs a TokenResponse valid for ttl.
-func NewTokenResponse(accessToken, refreshToken, idToken string, ttl time.Duration, authorizationDetails []AuthorizationDetail) *TokenResponse {
-	return &TokenResponse{
-		AccessToken:          accessToken,
-		TokenType:            "Bearer",
-		IdToken:              idToken,
-		RefreshToken:         refreshToken,
-		ExpiresIn:            int(ttl.Seconds()),
-		AuthorizationDetails: authorizationDetails,
+// subjectClaims reads the claim values for session's subject's config
+// credential through config's claims mapper, authenticated as the
+// subject's own Vault token.
+func (ci *CredentialIssuer) subjectClaims(session *Session, config co.CredentialConfig) (map[string]any, error) {
+	switch mapper := config.ClaimsMapper; mapper.Type {
+	case co.ClaimsMapperKv:
+		return vault.NewKeyValueAccessor().ReadKeyValueClaims(session.VaultToken, mapper.Path, session.Subject)
+	case co.ClaimsMapperEntityMetadata:
+		entity, err := vault.NewEntityAccessor().Entity(session.VaultToken, session.Subject)
+		if err != nil {
+			return nil, err
+		}
+		claims := make(map[string]any, len(entity.Metadata))
+		for name, value := range entity.Metadata {
+			claims[name] = value
+		}
+		return claims, nil
+	default:
+		return nil, fmt.Errorf("credential configuration %q has unknown claims mapper type %q", config.Id, mapper.Type)
 	}
 }
 
-// AuthorizationDetail ========================================================================================================
+// Functions ---------------------------------------------------------------------------------------------------------
 
-// AuthorizationDetail is one entry of a Token Response's
-// authorization_details array (RFC 9396, OID4VCI §6.2, type
-// "openid_credential"): a credential_configuration_id the holder's scope
-// granted, and the credential_identifiers it must use to request that
-// credential at the Credential Endpoint.
-type AuthorizationDetail struct {
-	Type                      string   `json:"type"`
-	CredentialConfigurationId string   `json:"credential_configuration_id"`
-	CredentialIdentifiers     []string `json:"credential_identifiers"`
-}
-
-// NewAuthorizationDetails builds one AuthorizationDetail per credential
-// configuration id, each with a single credential_identifier derived by
-// appending "_0000" to the configuration id — this service's one Vault
-// Identity entity per credential subject (see AGENTS.md) means there's
-// exactly one Credential Dataset per configuration per subject, so a fixed
-// suffix is enough to name it.
-func NewAuthorizationDetails(credentialConfigurationIds []string) []AuthorizationDetail {
-	details := make([]AuthorizationDetail, len(credentialConfigurationIds))
+// NewAuthorizationDetails builds one openid_credential AuthorizationDetail
+// per credential configuration id, each with a single
+// credential_identifier derived by appending "_0000" to the configuration
+// id — this service's one Vault Identity entity per credential subject
+// (see AGENTS.md) means there's exactly one Credential Dataset per
+// configuration per subject, so a fixed suffix is enough to name it.
+func NewAuthorizationDetails(credentialConfigurationIds []string) []protocol.AuthorizationDetail {
+	details := make([]protocol.AuthorizationDetail, len(credentialConfigurationIds))
 	for i, id := range credentialConfigurationIds {
-		details[i] = AuthorizationDetail{
-			Type:                      "openid_credential",
-			CredentialConfigurationId: id,
-			CredentialIdentifiers:     []string{id + "_0000"},
-		}
+		details[i] = protocol.NewAuthorizationDetail(protocol.AuthorizationDetailTypeOpenIdCredential, id, []string{id + "_0000"})
 	}
 	return details
 }

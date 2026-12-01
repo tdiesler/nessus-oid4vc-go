@@ -2,19 +2,20 @@ package oid4vci
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html/template"
 	"net/http"
 	"net/url"
 	"strings"
 
-	co "github.com/tdiesler/nessus-oid4vc-go/pkg/common"
+	"github.com/tdiesler/nessus-oid4vc-go/pkg/protocol"
 )
 
 // NewMux builds this authorization server's HTTP route table: discovery,
 // /authorize and /token (the Authorization Code and refresh_token grants),
-// /userinfo, /revoke, and the JWKS document /token's id_tokens verify
-// against. This file holds every HTTP-specific concern (routes,
+// /userinfo, /revoke, the JWKS document /token's id_tokens verify
+// against, and credential offer creation and resolution. This file holds every HTTP-specific concern (routes,
 // request/response encoding), kept separate from CredentialIssuer's own
 // protocol logic.
 func NewMux(ci *CredentialIssuer) *http.ServeMux {
@@ -26,6 +27,8 @@ func NewMux(ci *CredentialIssuer) *http.ServeMux {
 	mux.HandleFunc("POST /token", handleToken(ci))
 	mux.HandleFunc("POST /nonce", handleNonce(ci))
 	mux.HandleFunc("POST /credential", handleCredential(ci))
+	mux.HandleFunc("GET /credential-offer/{nonce}", handleCredentialOffer(ci))
+	mux.HandleFunc("GET /protocol/oid4vc/create-credential-offer", handleCreateCredentialOffer(ci))
 	mux.HandleFunc("POST /revoke", handleRevoke(ci))
 	mux.HandleFunc("GET /userinfo", handleUserInfo(ci))
 	mux.HandleFunc("GET /jwks.json", handleJWKS(ci))
@@ -35,7 +38,8 @@ func NewMux(ci *CredentialIssuer) *http.ServeMux {
 // Functions ---------------------------------------------------------------------------------------------------------
 
 // loginFormTemplate renders a minimal userpass login form: client_id,
-// redirect_uri and state are threaded through as hidden fields rather than
+// redirect_uri, scope, state, and issuer_state are threaded through as
+// hidden fields rather than
 // server-side session state, since there's nothing sensitive in them that
 // the holder's own user-agent didn't already supply in the GET request.
 var loginFormTemplate = template.Must(template.New("login").Parse(`<!DOCTYPE html>
@@ -46,6 +50,7 @@ var loginFormTemplate = template.Must(template.New("login").Parse(`<!DOCTYPE htm
 <input type="hidden" name="redirect_uri" value="{{.RedirectUri}}">
 <input type="hidden" name="scope" value="{{.Scope}}">
 <input type="hidden" name="state" value="{{.State}}">
+<input type="hidden" name="issuer_state" value="{{.IssuerState}}">
 <input name="username" placeholder="Username" autocomplete="username">
 <input name="password" type="password" placeholder="Password" autocomplete="current-password">
 <button type="submit">Login</button>
@@ -59,6 +64,7 @@ type loginFormData struct {
 	RedirectUri string
 	Scope       string
 	State       string
+	IssuerState string
 }
 
 func handleAuthorizeForm(ci *CredentialIssuer) http.HandlerFunc {
@@ -72,7 +78,7 @@ func handleAuthorizeForm(ci *CredentialIssuer) http.HandlerFunc {
 		}
 
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		data := loginFormData{ClientId: clientId, RedirectUri: redirectUri, Scope: q.Get("scope"), State: q.Get("state")}
+		data := loginFormData{ClientId: clientId, RedirectUri: redirectUri, Scope: q.Get("scope"), State: q.Get("state"), IssuerState: q.Get("issuer_state")}
 		_ = loginFormTemplate.Execute(w, data)
 	}
 }
@@ -86,7 +92,7 @@ func handleAuthorizeLogin(ci *CredentialIssuer) http.HandlerFunc {
 
 		clientId, redirectUri, scope, state := r.FormValue("client_id"), r.FormValue("redirect_uri"), r.FormValue("scope"), r.FormValue("state")
 
-		code, err := ci.CompleteLogin(clientId, redirectUri, scope, r.FormValue("username"), r.FormValue("password"))
+		code, err := ci.CompleteLogin(clientId, redirectUri, scope, r.FormValue("issuer_state"), r.FormValue("username"), r.FormValue("password"))
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusUnauthorized)
 			return
@@ -108,29 +114,37 @@ func handleAuthorizeLogin(ci *CredentialIssuer) http.HandlerFunc {
 	}
 }
 
-// credentialRequest is the OID4VCI Credential Request body this endpoint
-// accepts: a single proof naming a credential_identifier (from
-// authorization_details). credential_configuration_id requests aren't
-// supported — the holder CLI only ever sends credential_identifier.
-type credentialRequest struct {
-	CredentialIdentifier string `json:"credential_identifier"`
-	Proofs               struct {
-		Jwt []string `json:"jwt"`
-	} `json:"proofs"`
-}
+// handleCreateCredentialOffer serves offer creation in the shape of
+// Keycloak's create-credential-offer endpoint — an admin API, not part of
+// OID4VCI — authenticated with the caller's bearer token. Only the "uri"
+// response type is supported.
+func handleCreateCredentialOffer(ci *CredentialIssuer) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		const prefix = "Bearer "
+		auth := r.Header.Get("Authorization")
+		if !strings.HasPrefix(auth, prefix) {
+			http.Error(w, "missing bearer token", http.StatusUnauthorized)
+			return
+		}
 
-// credentialResponse is the OID4VCI Credential Response body.
-type credentialResponse struct {
-	Credentials []credentialResponseEntry `json:"credentials"`
-}
+		q := r.URL.Query()
+		if responseType := q.Get("type"); responseType != "" && responseType != protocol.OfferResponseUri {
+			http.Error(w, fmt.Sprintf("unsupported response type %q", responseType), http.StatusBadRequest)
+			return
+		}
 
-type credentialResponseEntry struct {
-	Credential string `json:"credential"`
-}
-
-// nonceResponse is the OID4VCI Nonce Response body.
-type nonceResponse struct {
-	CNonce string `json:"c_nonce"`
+		offer, err := ci.CreateCredentialOffer(strings.TrimPrefix(auth, prefix), q.Get("credential_configuration_id"), q.Get("target_user"),
+			q.Get("pre_authorized") == "true", q.Get("tx_code") == "true")
+		if errors.Is(err, errOfferNotPermitted) {
+			http.Error(w, err.Error(), http.StatusForbidden)
+			return
+		}
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		writeJSON(w, http.StatusOK, offer)
+	}
 }
 
 func handleCredential(ci *CredentialIssuer) http.HandlerFunc {
@@ -142,7 +156,7 @@ func handleCredential(ci *CredentialIssuer) http.HandlerFunc {
 			return
 		}
 
-		var req credentialRequest
+		var req protocol.CredentialRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
@@ -158,19 +172,32 @@ func handleCredential(ci *CredentialIssuer) http.HandlerFunc {
 			return
 		}
 
-		writeJSON(w, http.StatusOK, credentialResponse{Credentials: []credentialResponseEntry{{Credential: credential}}})
+		writeJSON(w, http.StatusOK, protocol.NewCredentialResponse(credential))
 	}
 }
 
 func handleCredentialIssuerMetadata(ci *CredentialIssuer) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, co.NewCredentialIssuerMetadata(ci.Issuer, ci.cfg))
+		writeJSON(w, http.StatusOK, credentialIssuerMetadata(ci.Issuer, ci.cfg))
+	}
+}
+
+// handleCredentialOffer serves the Credential Offer a credential_offer_uri
+// references (OID4VCI §4.1.3): an unauthenticated GET.
+func handleCredentialOffer(ci *CredentialIssuer) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		offer, err := ci.ResolveCredentialOffer(r.PathValue("nonce"))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		writeJSON(w, http.StatusOK, offer)
 	}
 }
 
 func handleDiscovery(ci *CredentialIssuer) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, NewMetadata(ci.Issuer, ci.cfg))
+		writeJSON(w, http.StatusOK, authorizationServerMetadata(ci.Issuer, ci.cfg))
 	}
 }
 
@@ -187,7 +214,7 @@ func handleNonce(ci *CredentialIssuer) http.HandlerFunc {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		writeJSON(w, http.StatusOK, nonceResponse{CNonce: nonce})
+		writeJSON(w, http.StatusOK, protocol.NewNonceResponse(nonce))
 	}
 }
 
@@ -212,7 +239,7 @@ func handleToken(ci *CredentialIssuer) http.HandlerFunc {
 			return
 		}
 
-		var token *TokenResponse
+		var token *protocol.TokenResponse
 		var err error
 		switch grantType := r.FormValue("grant_type"); grantType {
 		case "authorization_code":

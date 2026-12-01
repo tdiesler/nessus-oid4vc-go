@@ -1,0 +1,169 @@
+package protocol
+
+import (
+	"net/url"
+	"strings"
+)
+
+// GrantTypePreAuthorizedCode is the grant type OID4VCI defines for the
+// Pre-Authorized Code Flow (OID4VCI §3.5, §4.1.1).
+const GrantTypePreAuthorizedCode = "urn:ietf:params:oauth:grant-type:pre-authorized_code"
+
+// Response types of Keycloak's create-credential-offer endpoint.
+const (
+	OfferResponseQr    = "qr"
+	OfferResponseUri   = "uri"
+	OfferResponseUriQr = "uri_qr"
+)
+
+// CredentialOfferURI ==================================================================================================
+
+// CredentialOfferURI is the response of Keycloak's create-credential-offer
+// endpoint — no specification defines offer creation — referencing the
+// credential offer the issuer holds: the offer is fetchable at Issuer +
+// "/" + Nonce, its credential_offer_uri (OID4VCI §4.1.3), and TxCode is
+// the transaction code the issuer generated for a pre-authorized offer, if
+// any. QrCode is the issuer's base64 PNG data URI encoding OfferLink, and
+// QrPng that PNG decoded, when one was requested; an OfferResponseQr
+// response carries only QrPng.
+type CredentialOfferURI struct {
+	Issuer string `json:"issuer,omitempty"`
+	Nonce  string `json:"nonce,omitempty"`
+	TxCode string `json:"tx_code,omitempty"`
+	QrCode string `json:"qr_code,omitempty"`
+	QrPng  []byte `json:"-"`
+}
+
+// NewCredentialOfferURI constructs a CredentialOfferURI for the offer
+// fetchable at issuer + "/" + nonce.
+func NewCredentialOfferURI(issuer, nonce string) *CredentialOfferURI {
+	return &CredentialOfferURI{
+		Issuer: issuer,
+		Nonce:  nonce,
+	}
+}
+
+// OfferLink returns o as an OID4VCI credential offer by reference
+// (OID4VCI §4.1.3) — openid-credential-offer://?credential_offer_uri=... —
+// the form a wallet consumes, or "" when o carries no issuer/nonce.
+func (o *CredentialOfferURI) OfferLink() string {
+	if o.OfferURI() == "" {
+		return ""
+	}
+	return "openid-credential-offer://?credential_offer_uri=" + url.QueryEscape(o.OfferURI())
+}
+
+// OfferURI returns the credential_offer_uri the offer is fetchable at —
+// Issuer + "/" + Nonce — or "" when o carries no issuer/nonce.
+func (o *CredentialOfferURI) OfferURI() string {
+	if o.Issuer == "" || o.Nonce == "" {
+		return ""
+	}
+	return o.Issuer + "/" + o.Nonce
+}
+
+// CredentialOffer =====================================================================================================
+
+// CredentialOffer is an OID4VCI Credential Offer (OID4VCI §4.1.1): the
+// issuer offering it, the credential configurations offered, and the
+// grants the wallet may redeem it with. A wallet receives it by value or,
+// as here, by reference via a credential_offer_uri (OID4VCI §4.1.3).
+type CredentialOffer struct {
+	CredentialIssuer           string                `json:"credential_issuer"`
+	CredentialConfigurationIds []string              `json:"credential_configuration_ids"`
+	Grants                     CredentialOfferGrants `json:"grants,omitempty"`
+}
+
+// NewCredentialOffer constructs a CredentialOffer from credentialIssuer
+// for credentialConfigurationIds, redeemable with grants.
+func NewCredentialOffer(credentialIssuer string, credentialConfigurationIds []string, grants CredentialOfferGrants) CredentialOffer {
+	return CredentialOffer{
+		CredentialIssuer:           credentialIssuer,
+		CredentialConfigurationIds: credentialConfigurationIds,
+		Grants:                     grants,
+	}
+}
+
+// CredentialOfferGrants ===============================================================================================
+
+// CredentialOfferGrants is a CredentialOffer's grants object (OID4VCI
+// §4.1.1), keyed by grant type: at most one authorization_code and one
+// pre-authorized_code grant.
+type CredentialOfferGrants struct {
+	AuthorizationCode *AuthorizationCodeGrant `json:"authorization_code,omitempty"`
+	PreAuthorizedCode *PreAuthorizedCodeGrant `json:"urn:ietf:params:oauth:grant-type:pre-authorized_code,omitempty"`
+}
+
+// NewCredentialOfferGrants constructs a CredentialOfferGrants of
+// authorizationCode and preAuthorizedCode, either of which may be nil.
+func NewCredentialOfferGrants(authorizationCode *AuthorizationCodeGrant, preAuthorizedCode *PreAuthorizedCodeGrant) CredentialOfferGrants {
+	return CredentialOfferGrants{
+		AuthorizationCode: authorizationCode,
+		PreAuthorizedCode: preAuthorizedCode,
+	}
+}
+
+// Types returns g's grant types, comma-separated, in the order
+// authorization_code, pre-authorized_code.
+func (g CredentialOfferGrants) Types() string {
+	var types []string
+	if g.AuthorizationCode != nil {
+		types = append(types, "authorization_code")
+	}
+	if g.PreAuthorizedCode != nil {
+		types = append(types, "pre-authorized_code")
+	}
+	return strings.Join(types, ",")
+}
+
+// AuthorizationCodeGrant ==============================================================================================
+
+// AuthorizationCodeGrant is a CredentialOffer's authorization_code grant
+// (OID4VCI §4.1.1): IssuerState, when present, is passed back in the
+// wallet's Authorization Request (OID4VCI §5.1.3), binding it to this
+// offer.
+type AuthorizationCodeGrant struct {
+	IssuerState         string `json:"issuer_state,omitempty"`
+	AuthorizationServer string `json:"authorization_server,omitempty"`
+}
+
+// NewAuthorizationCodeGrant constructs an AuthorizationCodeGrant carrying
+// issuerState.
+func NewAuthorizationCodeGrant(issuerState string) *AuthorizationCodeGrant {
+	return &AuthorizationCodeGrant{IssuerState: issuerState}
+}
+
+// PreAuthorizedCodeGrant ==============================================================================================
+
+// PreAuthorizedCodeGrant is a CredentialOffer's pre-authorized_code grant
+// (OID4VCI §4.1.1): the code the wallet exchanges at the token endpoint
+// (OID4VCI §6.1), and TxCode, when present, describing the transaction
+// code that must accompany it.
+type PreAuthorizedCodeGrant struct {
+	PreAuthorizedCode   string  `json:"pre-authorized_code"`
+	TxCode              *TxCode `json:"tx_code,omitempty"`
+	AuthorizationServer string  `json:"authorization_server,omitempty"`
+}
+
+// NewPreAuthorizedCodeGrant constructs a PreAuthorizedCodeGrant for
+// preAuthorizedCode, requiring a transaction code shaped by txCode when
+// non-nil.
+func NewPreAuthorizedCodeGrant(preAuthorizedCode string, txCode *TxCode) *PreAuthorizedCodeGrant {
+	return &PreAuthorizedCodeGrant{PreAuthorizedCode: preAuthorizedCode, TxCode: txCode}
+}
+
+// TxCode ==============================================================================================================
+
+// TxCode describes the transaction code a PreAuthorizedCodeGrant requires
+// (OID4VCI §4.1.1) — how it's entered, its length, and guidance for
+// obtaining it — not the code itself, which reaches the user out of band.
+type TxCode struct {
+	InputMode   string `json:"input_mode,omitempty"`
+	Length      int    `json:"length,omitempty"`
+	Description string `json:"description,omitempty"`
+}
+
+// NewTxCode constructs a TxCode of inputMode and length.
+func NewTxCode(inputMode string, length int) *TxCode {
+	return &TxCode{InputMode: inputMode, Length: length}
+}

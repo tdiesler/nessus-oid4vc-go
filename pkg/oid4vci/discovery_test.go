@@ -5,7 +5,25 @@ import (
 
 	"github.com/stretchr/testify/require"
 	co "github.com/tdiesler/nessus-oid4vc-go/pkg/common"
+	"github.com/tdiesler/nessus-oid4vc-go/pkg/protocol"
 )
+
+// TestAuthorizationServerMetadataFromConfig builds the authorization
+// server metadata document from a minimal config, confirming its issuer
+// and that ScopesSupported lists openid and profile ahead of the
+// configured scopes.
+func TestAuthorizationServerMetadataFromConfig(t *testing.T) {
+	cfg := &co.AppConfig{
+		Scopes: []co.ScopeConfig{
+			{Name: "natural_person", CredentialConfigurationIds: []string{"natural_person_sd"}},
+		},
+	}
+
+	metadata := authorizationServerMetadata("https://issuer.test", cfg)
+
+	require.Equal(t, "https://issuer.test", metadata.Issuer)
+	require.Equal(t, []string{"openid", "profile", "natural_person"}, metadata.ScopesSupported)
+}
 
 // TestCredentialIssuerMetadata fetches the real /.well-known/openid-credential-issuer
 // document over HTTP and checks it carries every field a wallet needs to
@@ -28,48 +46,65 @@ func TestCredentialIssuerMetadata(t *testing.T) {
 	require.Equal(t, []string{testIssuer}, metadata.AuthorizationServers)
 
 	claims := []string{"id", "email", "firstName", "familyName"}
-	require.Equal(t, co.CredentialConfigurationSupported{
-		Format:                               "dc+sd-jwt",
-		Scope:                                "natural_person",
-		Vct:                                  "NaturalPerson",
-		CryptographicBindingMethodsSupported: []string{"jwk"},
-		CredentialSigningAlgValuesSupported:  []string{"ES256"},
-		ProofTypesSupported:                  map[string]co.ProofTypeSupported{"jwt": {ProofSigningAlgValuesSupported: []string{"ES256"}}},
-		CredentialMetadata:                   &co.CredentialMetadataSupported{Claims: claimMetadata(claims, nil)},
-	}, metadata.CredentialConfigurationsSupported["natural_person_sd"])
+	expectedSd := expectedConfiguration("dc+sd-jwt", "natural_person", claimMetadata(claims, nil)).
+		WithVct("NaturalPerson")
+	require.Equal(t, *expectedSd, metadata.CredentialConfigurationsSupported["natural_person_sd"])
 
-	require.Equal(t, co.CredentialConfigurationSupported{
-		Format:                               "jwt_vc_json",
-		Scope:                                "natural_person",
-		CryptographicBindingMethodsSupported: []string{"jwk"},
-		CredentialSigningAlgValuesSupported:  []string{"ES256"},
-		ProofTypesSupported:                  map[string]co.ProofTypeSupported{"jwt": {ProofSigningAlgValuesSupported: []string{"ES256"}}},
-		CredentialDefinition:                 &co.CredentialDefinition{Type: []string{"VerifiableCredential", "NaturalPerson"}},
-		CredentialMetadata:                   &co.CredentialMetadataSupported{Claims: claimMetadata(claims, []string{"credentialSubject"})},
-	}, metadata.CredentialConfigurationsSupported["natural_person_jwt"])
+	expectedJwt := expectedConfiguration("jwt_vc_json", "natural_person", claimMetadata(claims, []string{"credentialSubject"})).
+		WithCredentialDefinition(protocol.NewCredentialDefinition("VerifiableCredential", "NaturalPerson"))
+	require.Equal(t, *expectedJwt, metadata.CredentialConfigurationsSupported["natural_person_jwt"])
 }
 
-func TestNewMetadata(t *testing.T) {
+// TestCredentialIssuerMetadataFromConfig builds the credential issuer
+// metadata document from a config with one dc+sd-jwt and one jwt_vc_json
+// configuration, confirming the endpoints derived from the issuer and each
+// configuration's format-specific entry.
+func TestCredentialIssuerMetadataFromConfig(t *testing.T) {
 	cfg := &co.AppConfig{
+		CredentialConfigurations: []co.CredentialConfig{
+			{Id: "natural_person_sd", Format: "dc+sd-jwt", Vct: "NaturalPersonCredential", Claims: []string{"email"}},
+			{Id: "natural_person_jwt", Format: "jwt_vc_json", Vct: "NaturalPersonCredential", Claims: []string{"email"}},
+		},
 		Scopes: []co.ScopeConfig{
-			{Name: "natural_person", CredentialConfigurationIds: []string{"natural_person_sd"}},
+			{Name: "natural_person", CredentialConfigurationIds: []string{"natural_person_sd", "natural_person_jwt"}},
 		},
 	}
 
-	metadata := NewMetadata("https://issuer.test", cfg)
+	metadata := credentialIssuerMetadata("https://issuer.test", cfg)
 
-	require.Equal(t, "https://issuer.test", metadata.Issuer)
-	require.Equal(t, []string{"openid", "profile", "natural_person"}, metadata.ScopesSupported)
+	require.Equal(t, "https://issuer.test", metadata.CredentialIssuer)
+	require.Equal(t, "https://issuer.test/credential", metadata.CredentialEndpoint)
+	require.Equal(t, "https://issuer.test/nonce", metadata.NonceEndpoint)
+	require.Equal(t, []string{"https://issuer.test"}, metadata.AuthorizationServers)
+	expectedSd := expectedConfiguration("dc+sd-jwt", "natural_person", claimMetadata([]string{"email"}, nil)).
+		WithVct("NaturalPersonCredential")
+	expectedJwt := expectedConfiguration("jwt_vc_json", "natural_person", claimMetadata([]string{"email"}, []string{"credentialSubject"})).
+		WithCredentialDefinition(protocol.NewCredentialDefinition("VerifiableCredential", "NaturalPersonCredential"))
+	require.Equal(t, map[string]protocol.CredentialConfigurationSupported{
+		"natural_person_sd":  *expectedSd,
+		"natural_person_jwt": *expectedJwt,
+	}, metadata.CredentialConfigurationsSupported)
 }
 
 // Private ---------------------------------------------------------------------------------------------------------------
 
-// claimMetadata builds the []co.ClaimMetadata expected for claims, each
+// claimMetadata builds the []protocol.ClaimMetadata expected for claims, each
 // nested under prefix.
-func claimMetadata(claims, prefix []string) []co.ClaimMetadata {
-	out := make([]co.ClaimMetadata, len(claims))
+func claimMetadata(claims, prefix []string) []protocol.ClaimMetadata {
+	out := make([]protocol.ClaimMetadata, len(claims))
 	for i, name := range claims {
-		out[i] = co.ClaimMetadata{Path: append(append([]string{}, prefix...), name)}
+		out[i] = protocol.NewClaimMetadata(append(append([]string{}, prefix...), name)...)
 	}
 	return out
+}
+
+// expectedConfiguration builds the credential configuration expected for
+// format, granted by scope and carrying claims, with this issuer's fixed
+// binding, signing, and proof capabilities.
+func expectedConfiguration(format, scope string, claims []protocol.ClaimMetadata) *protocol.CredentialConfigurationSupported {
+	return protocol.NewCredentialConfigurationSupported(format, scope).
+		WithCryptographicBindingMethodsSupported("jwk").
+		WithCredentialSigningAlgValuesSupported("ES256").
+		WithProofTypesSupported(map[string]protocol.ProofTypeSupported{"jwt": protocol.NewProofTypeSupported("ES256")}).
+		WithCredentialMetadata(protocol.NewCredentialMetadataSupported(claims...))
 }

@@ -125,8 +125,9 @@ var appConfig *AppConfig
 
 // validateCredentialConfigurations checks cfg's CredentialConfigurations
 // and Scopes for internal consistency: unique, non-empty credential
-// configuration ids and scope names, and every scope's
-// CredentialConfigurationIds resolving to a declared credential
+// configuration ids and scope names, a known claims mapper type per
+// credential configuration — with a path for a kv mapper only — and every
+// scope's CredentialConfigurationIds resolving to a declared credential
 // configuration.
 func (cfg *AppConfig) validateCredentialConfigurations() error {
 
@@ -143,6 +144,18 @@ func (cfg *AppConfig) validateCredentialConfigurations() error {
 		}
 		if cc.Vct == "" {
 			return fmt.Errorf("common: CredentialConfigurations[%s]: vct is required", cc.Id)
+		}
+		switch mapper := cc.ClaimsMapper; mapper.Type {
+		case ClaimsMapperKv:
+			if mapper.Path == "" {
+				return fmt.Errorf("common: CredentialConfigurations[%s]: claims mapper %q requires a path", cc.Id, mapper.Type)
+			}
+		case ClaimsMapperEntityMetadata:
+			if mapper.Path != "" {
+				return fmt.Errorf("common: CredentialConfigurations[%s]: claims mapper %q takes no path", cc.Id, mapper.Type)
+			}
+		default:
+			return fmt.Errorf("common: CredentialConfigurations[%s]: unknown claims mapper type %q", cc.Id, mapper.Type)
 		}
 		ids[cc.Id] = true
 	}

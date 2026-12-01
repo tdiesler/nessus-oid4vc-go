@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/tdiesler/nessus-oid4vc-go/pkg/protocol"
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/vault"
 )
 
@@ -16,13 +17,16 @@ import (
 // back to: the real Vault token obtained from the holder's userpass login,
 // plus the client/redirect_uri context needed to validate a later token
 // request against the request that originally produced this Session.
+// OfferId names the credential offer an authorization code was issued
+// for, when the authorization request carried its issuer_state.
 type Session struct {
 	Subject              string
 	ClientId             string
 	RedirectUri          string
 	Scope                string
+	OfferId              string
 	VaultToken           *vault.AccessToken
-	AuthorizationDetails []AuthorizationDetail
+	AuthorizationDetails []protocol.AuthorizationDetail
 	ExpiresAt            time.Time
 }
 
@@ -42,8 +46,15 @@ func NewSession(subject string, vaultToken *vault.AccessToken, clientId, redirec
 // was granted at token exchange — the Credential Endpoint's source of
 // truth for which credential_identifiers a later credential request may
 // name.
-func (s *Session) WithAuthorizationDetails(details []AuthorizationDetail) *Session {
+func (s *Session) WithAuthorizationDetails(details []protocol.AuthorizationDetail) *Session {
 	s.AuthorizationDetails = details
+	return s
+}
+
+// WithOfferId sets the credential offer s' authorization code was issued
+// for. Returns s.
+func (s *Session) WithOfferId(offerId string) *Session {
+	s.OfferId = offerId
 	return s
 }
 

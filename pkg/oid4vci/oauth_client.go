@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-jose/go-jose/v4"
 	co "github.com/tdiesler/nessus-oid4vc-go/pkg/common"
+	"github.com/tdiesler/nessus-oid4vc-go/pkg/protocol"
 )
 
 // OAuthClient ===============================================================================================================
@@ -26,6 +27,7 @@ type OAuthClient struct {
 	clientId    string
 	redirectUri string
 	scope       string
+	issuerState string
 	httpClient  *http.Client
 }
 
@@ -55,6 +57,13 @@ func NewOAuthClient() (*OAuthClient, error) {
 	return &client, nil
 }
 
+// WithIssuerState sets the issuer_state (OID4VCI §5.1.3) c.Authorize
+// passes, binding the authorization to the credential offer carrying it.
+func (c *OAuthClient) WithIssuerState(issuerState string) *OAuthClient {
+	c.issuerState = issuerState
+	return c
+}
+
 // WithScope sets the scope c.Authorize requests.
 func (c *OAuthClient) WithScope(scope string) *OAuthClient {
 	c.scope = scope
@@ -69,6 +78,7 @@ func (c *OAuthClient) Authorize(username, password string) (string, error) {
 		"client_id":    {c.clientId},
 		"redirect_uri": {c.redirectUri},
 		"scope":        {c.scope},
+		"issuer_state": {c.issuerState},
 		"username":     {username},
 		"password":     {password},
 	}
@@ -93,8 +103,24 @@ func (c *OAuthClient) Authorize(username, password string) (string, error) {
 	return code, nil
 }
 
+// CreateCredentialOffer asks the issuer's create-credential-offer endpoint,
+// authenticated with accessToken, for an authorization_code grant offer
+// of credentialConfigurationId for targetUser.
+func (c *OAuthClient) CreateCredentialOffer(accessToken, credentialConfigurationId, targetUser string) (*protocol.CredentialOfferURI, error) {
+	req := co.NewHttpGetRequest(c.baseUrl+"/protocol/oid4vc/create-credential-offer").
+		WithParam("credential_configuration_id", credentialConfigurationId).
+		WithParam("target_user", targetUser)
+	req.WithBearerAuth(accessToken)
+
+	offer, err := req.Fetch[protocol.CredentialOfferURI](c.httpClient)
+	if err != nil {
+		return nil, fmt.Errorf("create credential offer: %w", err)
+	}
+	return &offer, nil
+}
+
 // ExchangeCode redeems code at /token, identifying itself as c.clientId.
-func (c *OAuthClient) ExchangeCode(code string) (*TokenResponse, error) {
+func (c *OAuthClient) ExchangeCode(code string) (*protocol.TokenResponse, error) {
 	form := url.Values{
 		"grant_type":   {"authorization_code"},
 		"client_id":    {c.clientId},
@@ -120,7 +146,7 @@ func (c *OAuthClient) ExchangeCode(code string) (*TokenResponse, error) {
 		return nil, fmt.Errorf("exchange code: %s: %s", resp.Status, body)
 	}
 
-	var token TokenResponse
+	var token protocol.TokenResponse
 	if err := json.Unmarshal(body, &token); err != nil {
 		return nil, fmt.Errorf("exchange code: decode response: %w", err)
 	}
@@ -132,8 +158,7 @@ func (c *OAuthClient) ExchangeCode(code string) (*TokenResponse, error) {
 // a holder key via proofJwt, and authenticating with accessToken. Returns
 // the issued credential string.
 func (c *OAuthClient) FetchCredential(accessToken, credentialIdentifier, proofJwt string) (string, error) {
-	reqBody := credentialRequest{CredentialIdentifier: credentialIdentifier}
-	reqBody.Proofs.Jwt = []string{proofJwt}
+	reqBody := protocol.NewCredentialRequest(credentialIdentifier, proofJwt)
 	data, err := json.Marshal(reqBody)
 	if err != nil {
 		return "", fmt.Errorf("fetch credential: %w", err)
@@ -159,7 +184,7 @@ func (c *OAuthClient) FetchCredential(accessToken, credentialIdentifier, proofJw
 		return "", fmt.Errorf("fetch credential: %s: %s", resp.Status, body)
 	}
 
-	var cred credentialResponse
+	var cred protocol.CredentialResponse
 	if err := json.Unmarshal(body, &cred); err != nil {
 		return "", fmt.Errorf("fetch credential: decode response: %w", err)
 	}
@@ -171,13 +196,25 @@ func (c *OAuthClient) FetchCredential(accessToken, credentialIdentifier, proofJw
 
 // FetchCredentialIssuerMetadata fetches the authorization server's OID4VCI
 // credential issuer metadata document.
-func (c *OAuthClient) FetchCredentialIssuerMetadata() (*co.CredentialIssuerMetadata, error) {
+func (c *OAuthClient) FetchCredentialIssuerMetadata() (*protocol.CredentialIssuerMetadata, error) {
 	req := co.NewHttpGetRequest(c.baseUrl + "/.well-known/openid-credential-issuer")
-	metadata, err := req.Fetch[co.CredentialIssuerMetadata](c.httpClient)
+	metadata, err := req.Fetch[protocol.CredentialIssuerMetadata](c.httpClient)
 	if err != nil {
 		return nil, fmt.Errorf("fetch credential issuer metadata: %w", err)
 	}
 	return &metadata, nil
+}
+
+// FetchCredentialOffer fetches the Credential Offer whose
+// credential_offer_uri (OID4VCI §4.1.3) ends in nonce, from the
+// authorization server's /credential-offer endpoint.
+func (c *OAuthClient) FetchCredentialOffer(nonce string) (*protocol.CredentialOffer, error) {
+	req := co.NewHttpGetRequest(c.baseUrl + "/credential-offer/" + nonce)
+	offer, err := req.Fetch[protocol.CredentialOffer](c.httpClient)
+	if err != nil {
+		return nil, fmt.Errorf("fetch credential offer: %w", err)
+	}
+	return &offer, nil
 }
 
 // FetchJWKS fetches the authorization server's JWKS document.
@@ -198,7 +235,7 @@ func (c *OAuthClient) FetchNonce() (string, error) {
 		return "", fmt.Errorf("fetch nonce: %s: %s", resp.Status, body)
 	}
 
-	var nonce nonceResponse
+	var nonce protocol.NonceResponse
 	if err := json.NewDecoder(resp.Body).Decode(&nonce); err != nil {
 		return "", fmt.Errorf("fetch nonce: decode response: %w", err)
 	}
@@ -207,7 +244,7 @@ func (c *OAuthClient) FetchNonce() (string, error) {
 
 // RefreshToken redeems refreshToken at /token for a new TokenResponse,
 // identifying itself as c.clientId.
-func (c *OAuthClient) RefreshToken(refreshToken string) (*TokenResponse, error) {
+func (c *OAuthClient) RefreshToken(refreshToken string) (*protocol.TokenResponse, error) {
 	form := url.Values{
 		"grant_type":    {"refresh_token"},
 		"client_id":     {c.clientId},
@@ -232,7 +269,7 @@ func (c *OAuthClient) RefreshToken(refreshToken string) (*TokenResponse, error) 
 		return nil, fmt.Errorf("refresh token: %s: %s", resp.Status, body)
 	}
 
-	var token TokenResponse
+	var token protocol.TokenResponse
 	if err := json.Unmarshal(body, &token); err != nil {
 		return nil, fmt.Errorf("refresh token: decode response: %w", err)
 	}

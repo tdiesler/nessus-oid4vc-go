@@ -6,7 +6,8 @@ import (
 	"strings"
 	"time"
 
-	co "github.com/tdiesler/nessus-oid4vc-go/pkg/common"
+	"github.com/go-jose/go-jose/v4"
+	"github.com/tdiesler/nessus-oid4vc-go/pkg/protocol"
 )
 
 // Holder =================================================================================================================
@@ -64,7 +65,7 @@ func NewIssuerWallet(iss string) (*Wallet, error) {
 // CreateKey generates an ES256 holder key for h's user against h's issuer,
 // named name if given, or auto-derived otherwise. Returns the key's ID.
 func (w *Wallet) CreateKey(name string) (string, error) {
-	conn := w.connectionOrNew()
+	conn := w.connectionOrNew(w.username)
 
 	kid, err := conn.AddHolderKey(name)
 	if err != nil {
@@ -75,6 +76,66 @@ func (w *Wallet) CreateKey(name string) (string, error) {
 		return "", err
 	}
 	return kid, nil
+}
+
+// CreateOffer has the issuer create a credential offer for
+// credentialConfigurationId, bound to targetUser, authenticated as h's
+// user — who must hold a session with the issuer's offer-creation
+// privilege; the target user needs no session. The offer itself stays with
+// the issuer: Keycloak's create-credential-offer endpoint (OID4VCI leaves
+// offer creation to the issuer) answers with a CredentialOfferURI
+// referencing it, shaped by responseType — one of the OfferResponse*
+// values, OfferResponseUri when empty. That reference is delivered to
+// targetUser's wallet — appended to targetUser's connection's received
+// CredentialOfferURIs — as if targetUser had scanned its QR code;
+// fetching and redeeming it are separate steps. An OfferResponseQr
+// response carries no reference beyond its PNG, so nothing is stored for
+// it. With preAuth set, the offer carries a pre-authorized_code grant,
+// redeemable without the target user ever logging in; otherwise it
+// carries an authorization_code grant. With txCode also set, the issuer
+// generates a tx_code that must accompany a pre-authorized offer's
+// redemption; it's returned for out-of-band delivery to the target user,
+// not stored in the target user's wallet. Refreshes the session's token
+// first if it's near expiry, the same as GetCredential.
+func (w *Wallet) CreateOffer(credentialConfigurationId, targetUser string, preAuth, txCode bool, responseType string) (*protocol.CredentialOfferURI, error) {
+	if credentialConfigurationId == "" {
+		return nil, fmt.Errorf("a credential configuration id is required")
+	}
+	if targetUser == "" {
+		return nil, fmt.Errorf("a target user is required")
+	}
+	if txCode && !preAuth {
+		return nil, fmt.Errorf("a tx_code requires a pre-authorized offer")
+	}
+	if responseType == "" {
+		responseType = protocol.OfferResponseUri
+	}
+	switch responseType {
+	case protocol.OfferResponseQr, protocol.OfferResponseUri, protocol.OfferResponseUriQr:
+	default:
+		return nil, fmt.Errorf("unknown offer response type %q", responseType)
+	}
+
+	conn, err := w.activeSession()
+	if err != nil {
+		return nil, err
+	}
+
+	endpoint := w.issuer.IssuerURL + "/protocol/oid4vc/create-credential-offer"
+	offer, err := createCredentialOffer(endpoint, conn.Token.AccessToken, credentialConfigurationId, targetUser, preAuth, txCode, responseType)
+	if err != nil {
+		return nil, err
+	}
+
+	// Deliver the offer reference to the target user's wallet
+	if offer.OfferLink() != "" {
+		received := protocol.NewCredentialOfferURI(offer.Issuer, offer.Nonce)
+		w.connectionOrNew(targetUser).AddCredentialOfferURI(received)
+		if err = w.Save(); err != nil {
+			return nil, err
+		}
+	}
+	return offer, nil
 }
 
 // GetCredential fetches a credential for h's user from h's issuer, naming
@@ -88,10 +149,9 @@ func (w *Wallet) GetCredential(key, credentialIdentifier string) (string, error)
 		return "", fmt.Errorf("either a credential identifier is required")
 	}
 
-	conn, ok := w.issuer.Users[w.username]
-	if !ok || conn.Token == nil {
-		iss := w.issuer.Alias
-		return "", fmt.Errorf("no active session for %q with issuer %q; run login first", w.username, iss)
+	conn, err := w.activeSession()
+	if err != nil {
+		return "", err
 	}
 
 	holderKey, err := conn.HolderKey(key)
@@ -99,36 +159,123 @@ func (w *Wallet) GetCredential(key, credentialIdentifier string) (string, error)
 		return "", err
 	}
 
-	if conn.Token.ExpiresWithin(30 * time.Second) {
-		if conn.Token.RefreshToken == "" {
-			return "", fmt.Errorf("access token expired; run 'oid4vc login' again")
-		}
-		if err := w.refreshSession(conn); err != nil {
-			return "", err
-		}
-	}
-
-	metadata, err := discoverCredentialIssuerMetadata(w.issuer.IssuerURL)
+	vc, err := w.issueCredential(conn, holderKey, conn.Token.AccessToken, credentialIdentifier)
 	if err != nil {
 		return "", err
 	}
 
-	cNonce, err := fetchNonce(metadata.NonceEndpoint, conn.Token.AccessToken)
-	if err != nil {
-		return "", err
-	}
-
-	vc, err := fetchCredential(metadata.CredentialEndpoint, conn.Token.AccessToken, conn.ClientId, w.issuer.IssuerURL, credentialIdentifier, holderKey, cNonce)
-	if err != nil {
-		return "", err
-	}
-
-	conn.SetCredential(credentialIdentifier, vc)
 	if err = w.Save(); err != nil {
 		return "", err
 	}
-
 	return vc, nil
+}
+
+// GetOffer fetches the Credential Offer referenced by the CredentialOfferURI
+// at index n — 1-based, in Issuer.CredentialOfferURIs' order across all of
+// h's issuer's users, independent of h's own user — and replaces that
+// CredentialOfferURI with the fetched offer in its holding user's wallet.
+// With n of 0, the one CredentialOfferURI held is selected, failing if
+// there isn't exactly one. Returns the holding user and the fetched offer.
+func (w *Wallet) GetOffer(n int) (string, *protocol.CredentialOffer, error) {
+	held, err := selectHeld(w.issuer.CredentialOfferURIs(), n, "credential offer uri")
+	if err != nil {
+		return "", nil, err
+	}
+
+	offer, err := fetchCredentialOffer(held.Value.OfferURI())
+	if err != nil {
+		return "", nil, err
+	}
+
+	w.issuer.Users[held.Username].ReplaceCredentialOfferURI(held.Value, offer)
+	if err = w.Save(); err != nil {
+		return "", nil, err
+	}
+	return held.Username, offer, nil
+}
+
+// GetOfferCredential redeems the CredentialOffer at index n — 1-based, in
+// Issuer.CredentialOffers' order across all of h's issuer's users,
+// independent of h's own user; with n of 0, the one CredentialOffer held
+// — for a credential issued to its holding user, proving possession of
+// that user's holder key named key, or their default key. The offer's
+// grant decides how the access token is obtained:
+//
+//   - pre-authorized_code: exchanged at the token endpoint, with txCode
+//     when the offer requires one, without any login; the token is used
+//     for this one credential and not stored.
+//   - authorization_code: the holding user logs in — headlessly with
+//     password, or via the system browser with browser set — requesting
+//     the offered configuration's scope and passing the offer's
+//     issuer_state, failing if the issuer authenticates anyone else; the
+//     resulting session is stored and the holding user becomes the
+//     issuer's current user, as Login would.
+//
+// The credential requested is the first credential identifier the token
+// response's authorization_details names. The issued credential is stored
+// under that identifier and the offer removed from the holding user's
+// wallet. Returns the holding user, the credential identifier, and the
+// credential.
+func (w *Wallet) GetOfferCredential(n int, key, txCode string, browser bool, password string) (string, string, string, error) {
+	held, err := selectHeld(w.issuer.CredentialOffers(), n, "credential offer")
+	if err != nil {
+		return "", "", "", err
+	}
+	username, offer := held.Username, held.Value
+	conn := w.issuer.Users[username]
+
+	if offer.CredentialIssuer != w.issuer.IssuerURL {
+		return "", "", "", fmt.Errorf("credential offer is from %q, not issuer %q", offer.CredentialIssuer, w.issuer.Alias)
+	}
+	if len(offer.CredentialConfigurationIds) == 0 {
+		return "", "", "", fmt.Errorf("credential offer names no credential configuration")
+	}
+
+	holderKey, err := conn.HolderKey(key)
+	if err != nil {
+		return "", "", "", fmt.Errorf("holder key for %q: %w", username, err)
+	}
+
+	clientId := conn.ClientId
+	if clientId == "" {
+		clientId = w.issuer.DefaultClient
+	}
+
+	// Obtain an access token through the offer's grant
+	var token *Token
+	var authDetails []protocol.AuthorizationDetail
+	switch grants := offer.Grants; {
+	case grants.PreAuthorizedCode != nil:
+		token, authDetails, err = w.redeemPreAuthorizedCode(clientId, grants.PreAuthorizedCode, txCode)
+	case grants.AuthorizationCode != nil:
+		token, authDetails, err = w.redeemAuthorizationCode(username, clientId, offer, browser, password)
+		if err == nil {
+			conn.WithToken(token)
+			conn.AuthorizationDetails = authDetails
+			w.issuer.DefaultUser = username
+		}
+	default:
+		err = fmt.Errorf("credential offer carries no supported grant")
+	}
+	if err != nil {
+		return "", "", "", err
+	}
+
+	credentialIdentifier := firstCredentialIdentifier(authDetails)
+	if credentialIdentifier == "" {
+		return "", "", "", fmt.Errorf("token response names no credential identifier")
+	}
+
+	vc, err := w.issueCredential(conn, holderKey, token.AccessToken, credentialIdentifier)
+	if err != nil {
+		return "", "", "", err
+	}
+
+	conn.RemoveCredentialOffer(offer)
+	if err = w.Save(); err != nil {
+		return "", "", "", err
+	}
+	return username, credentialIdentifier, vc, nil
 }
 
 // Issuer returns the Issuer h was resolved against.
@@ -140,55 +287,21 @@ func (w *Wallet) Issuer() *Issuer {
 // — browser-driven, either headlessly as h's user with password or
 // interactively via the system browser — at clientId, defaulting to the
 // issuer's default client, requesting scope plus "openid" and "profile".
-// The logged-in user is the preferred_username the issuer's UserInfo
-// endpoint returns for the resulting access token: it must match h's
-// user, when set, and becomes h's user otherwise. The session is stored
+// The logged-in user is the resulting id_token's preferred_username: it
+// must match h's user, when set, and becomes h's user otherwise. The session is stored
 // for that user, who becomes the issuer's current user.
 func (w *Wallet) Login(clientId, scope string, browser bool, password string) error {
-	iss := w.issuer.Alias
-	if w.issuer.RedirectUri == "" {
-		return fmt.Errorf("issuer %q has no redirectUri configured", iss)
-	}
 	if clientId == "" {
 		clientId = w.issuer.DefaultClient
 	}
 	if clientId == "" {
-		return fmt.Errorf("no client specified and issuer %q has no default client", iss)
+		return fmt.Errorf("no client specified and issuer %q has no default client", w.issuer.Alias)
 	}
 	if !browser && w.username == "" {
 		return fmt.Errorf("headless login requires a username")
 	}
 
-	metadata, err := discoverMetadata(w.issuer.IssuerURL)
-	if err != nil {
-		return err
-	}
-
-	browserLogin := NewBrowserLogin(metadata.AuthorizationEndpoint, clientId, w.issuer.RedirectUri, loginScope(scope))
-	var code string
-	if browser {
-		code, err = browserLogin.Interactive()
-	} else {
-		code, err = browserLogin.Headless(w.username, password)
-	}
-	if err != nil {
-		return err
-	}
-
-	token, authDetails, err := exchangeAuthorizationCode(metadata.TokenEndpoint, clientId, code, w.issuer.RedirectUri)
-	if err != nil {
-		return err
-	}
-
-	// Identify the logged-in user
-	if metadata.UserinfoEndpoint == "" {
-		return fmt.Errorf("issuer %q publishes no userinfo_endpoint", iss)
-	}
-	claims, err := fetchUserInfo(metadata.UserinfoEndpoint, token.AccessToken)
-	if err != nil {
-		return err
-	}
-	username, err := loggedInUser(claims, w.username)
+	username, token, authDetails, err := w.authorizationCodeLogin(w.username, clientId, scope, "", browser, password)
 	if err != nil {
 		return err
 	}
@@ -248,15 +361,146 @@ func (w *Wallet) Username() string {
 
 // Private -----------------------------------------------------------------------------------------------------------
 
-// connectionOrNew returns h's user's Connection, creating and registering
-// one against h's issuer's default client if none exists yet.
-func (w *Wallet) connectionOrNew() *Connection {
+// activeSession returns h's user's Connection, requiring it to hold a
+// session token. Refreshes the token first if it's near expiry and a
+// refresh token is available, failing clearly instead if not.
+func (w *Wallet) activeSession() (*Connection, error) {
 	conn, ok := w.issuer.Users[w.username]
+	if !ok || conn.Token == nil {
+		iss := w.issuer.Alias
+		return nil, fmt.Errorf("no active session for %q with issuer %q; run login first", w.username, iss)
+	}
+
+	if conn.Token.ExpiresWithin(30 * time.Second) {
+		if conn.Token.RefreshToken == "" {
+			return nil, fmt.Errorf("access token expired; run 'oid4vc login' again")
+		}
+		if err := w.refreshSession(conn); err != nil {
+			return nil, err
+		}
+	}
+	return conn, nil
+}
+
+// authorizationCodeLogin logs in against h's issuer via the Authorization
+// Code grant at clientId, requesting scope plus "openid" and "profile" and
+// passing issuerState when non-empty — headlessly as username with
+// password, or via the system browser with browser set — and exchanges the
+// resulting code for tokens. Returns the logged-in user: the verified
+// id_token's preferred_username, which must match username when set.
+func (w *Wallet) authorizationCodeLogin(username, clientId, scope, issuerState string, browser bool, password string) (string, *Token, []protocol.AuthorizationDetail, error) {
+	if w.issuer.RedirectUri == "" {
+		return "", nil, nil, fmt.Errorf("issuer %q has no redirectUri configured", w.issuer.Alias)
+	}
+
+	metadata, err := discoverMetadata(w.issuer.IssuerURL)
+	if err != nil {
+		return "", nil, nil, err
+	}
+
+	// Log in and exchange the resulting code for tokens
+	authRequest := protocol.NewAuthorizationRequest(metadata.AuthorizationEndpoint, clientId).
+		WithRedirectUri(w.issuer.RedirectUri).
+		WithScope(loginScope(scope)).
+		WithIssuerState(issuerState)
+	browserLogin := NewBrowserLogin(authRequest)
+	var code string
+	if browser {
+		code, err = browserLogin.Interactive()
+	} else {
+		code, err = browserLogin.Headless(username, password)
+	}
+	if err != nil {
+		return "", nil, nil, err
+	}
+
+	token, authDetails, idToken, err := exchangeAuthorizationCode(metadata.TokenEndpoint, clientId, code, w.issuer.RedirectUri)
+	if err != nil {
+		return "", nil, nil, err
+	}
+
+	// Identify the logged-in user
+	claims, err := verifyIdToken(metadata, clientId, idToken)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	loggedIn, err := loggedInUser(claims, username)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	return loggedIn, token, authDetails, nil
+}
+
+// connectionOrNew returns username's Connection with h's issuer, creating
+// and registering one against h's issuer's default client if none exists
+// yet.
+func (w *Wallet) connectionOrNew(username string) *Connection {
+	conn, ok := w.issuer.Users[username]
 	if !ok {
 		conn = NewConnection(w.issuer.DefaultClient)
-		w.issuer.Users[w.username] = conn
+		w.issuer.Users[username] = conn
 	}
 	return conn
+}
+
+// issueCredential requests the credential named credentialIdentifier from
+// h's issuer with accessToken, proving possession of holderKey, and stores
+// it with conn. The caller persists the wallet.
+func (w *Wallet) issueCredential(conn *Connection, holderKey jose.JSONWebKey, accessToken, credentialIdentifier string) (string, error) {
+	metadata, err := discoverCredentialIssuerMetadata(w.issuer.IssuerURL)
+	if err != nil {
+		return "", err
+	}
+
+	cNonce, err := fetchNonce(metadata.NonceEndpoint, accessToken)
+	if err != nil {
+		return "", err
+	}
+
+	vc, err := fetchCredential(metadata.CredentialEndpoint, accessToken, conn.ClientId, w.issuer.IssuerURL, credentialIdentifier, holderKey, cNonce)
+	if err != nil {
+		return "", err
+	}
+
+	conn.SetCredential(credentialIdentifier, vc)
+	return vc, nil
+}
+
+// redeemAuthorizationCode logs username in for offer's authorization_code
+// grant: requesting the scope h's issuer publishes for the offer's first
+// credential configuration, and passing the grant's issuer_state. The
+// login fails if the issuer authenticates anyone but username.
+func (w *Wallet) redeemAuthorizationCode(username, clientId string, offer *protocol.CredentialOffer, browser bool, password string) (*Token, []protocol.AuthorizationDetail, error) {
+	if !browser && password == "" {
+		return nil, nil, fmt.Errorf("authorization_code offer requires a login as %q; pass a password or use the browser", username)
+	}
+
+	metadata, err := discoverCredentialIssuerMetadata(w.issuer.IssuerURL)
+	if err != nil {
+		return nil, nil, err
+	}
+	configId := offer.CredentialConfigurationIds[0]
+	config, ok := metadata.CredentialConfigurationsSupported[configId]
+	if !ok || config.Scope == "" {
+		return nil, nil, fmt.Errorf("issuer %q publishes no scope for credential configuration %q", w.issuer.Alias, configId)
+	}
+
+	_, token, authDetails, err := w.authorizationCodeLogin(username, clientId, config.Scope, offer.Grants.AuthorizationCode.IssuerState, browser, password)
+	return token, authDetails, err
+}
+
+// redeemPreAuthorizedCode exchanges grant's pre-authorized code at h's
+// issuer's token endpoint as clientId, with txCode when grant requires one.
+func (w *Wallet) redeemPreAuthorizedCode(clientId string, grant *protocol.PreAuthorizedCodeGrant, txCode string) (*Token, []protocol.AuthorizationDetail, error) {
+	if grant.TxCode != nil && txCode == "" {
+		return nil, nil, fmt.Errorf("credential offer requires a tx_code")
+	}
+
+	metadata, err := discoverMetadata(w.issuer.IssuerURL)
+	if err != nil {
+		return nil, nil, err
+	}
+	return exchangePreAuthorizedCode(metadata.TokenEndpoint, clientId, grant.PreAuthorizedCode, txCode)
 }
 
 // refreshSession redeems a connection's refresh token for a new one and persists
@@ -281,7 +525,7 @@ func (w *Wallet) refreshSession(con *Connection) error {
 // metadata document, falling back to the holder's default issuer. Unlike
 // Wallet's other operations, this is read-only and user-independent, so it
 // doesn't go through NewWallet.
-func CredentialIssuerMetadata(issuerAlias string) (*co.CredentialIssuerMetadata, error) {
+func CredentialIssuerMetadata(issuerAlias string) (*protocol.CredentialIssuerMetadata, error) {
 	state, err := LoadWalletState()
 	if err != nil {
 		return nil, err
@@ -311,12 +555,12 @@ func CurrentState(issuerAlias string) (alias, username string, err error) {
 	return issuer.Alias, issuer.DefaultUser, nil
 }
 
-// loggedInUser returns the preferred_username in claims, a UserInfo
-// response, failing if it's missing or differs from expected, when set.
+// loggedInUser returns the preferred_username in claims, an id_token's,
+// failing if it's missing or differs from expected, when set.
 func loggedInUser(claims map[string]any, expected string) (string, error) {
 	username, _ := claims["preferred_username"].(string)
 	if username == "" {
-		return "", fmt.Errorf("userinfo carries no preferred_username")
+		return "", fmt.Errorf("id_token carries no preferred_username")
 	}
 	if expected != "" && username != expected {
 		return "", fmt.Errorf("issuer authenticated %q, not %q; no session stored", username, expected)
@@ -325,7 +569,7 @@ func loggedInUser(claims map[string]any, expected string) (string, error) {
 }
 
 // loginScope returns scope with "openid" and "profile" appended where
-// missing — needed for the UserInfo endpoint to return preferred_username.
+// missing — needed for the id_token to carry preferred_username.
 func loginScope(scope string) string {
 	scopes := strings.Fields(scope)
 	for _, required := range []string{"openid", "profile"} {
@@ -340,7 +584,7 @@ func loginScope(scope string) string {
 // document, falling back to the holder's default issuer. Unlike Wallet's
 // other operations, this is read-only and user-independent, so it doesn't
 // go through NewWallet.
-func OpenIDConfiguration(issuerAlias string) (*co.AuthorizationServerMetadata, error) {
+func OpenIDConfiguration(issuerAlias string) (*protocol.AuthorizationServerMetadata, error) {
 	state, err := LoadWalletState()
 	if err != nil {
 		return nil, err
@@ -375,6 +619,34 @@ func OtherIssuer() (string, error) {
 		}
 	}
 	return "", fmt.Errorf("no other issuer configured")
+}
+
+// selectHeld returns held's item at index n (1-based), or, with n of 0,
+// its only item — kind naming the items in errors.
+func selectHeld[T any](held []Held[T], n int, kind string) (Held[T], error) {
+	switch {
+	case len(held) == 0:
+		return Held[T]{}, fmt.Errorf("no %s held", kind)
+	case n == 0 && len(held) == 1:
+		return held[0], nil
+	case n == 0:
+		return Held[T]{}, fmt.Errorf("%d %ss held; select one by index", len(held), kind)
+	case n < 1 || n > len(held):
+		return Held[T]{}, fmt.Errorf("no %s at index %d", kind, n)
+	default:
+		return held[n-1], nil
+	}
+}
+
+// firstCredentialIdentifier returns the first credential identifier
+// authDetails names, or "" if none.
+func firstCredentialIdentifier(authDetails []protocol.AuthorizationDetail) string {
+	for _, detail := range authDetails {
+		if len(detail.CredentialIdentifiers) > 0 {
+			return detail.CredentialIdentifiers[0]
+		}
+	}
+	return ""
 }
 
 // resolveIssuer looks up alias in state's configured issuers, falling back

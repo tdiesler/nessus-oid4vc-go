@@ -6,8 +6,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestLoggedInUser confirms the logged-in user is taken from a UserInfo
-// response's preferred_username: adopted without an expected user,
+// TestLoggedInUser confirms the logged-in user is taken from an id_token's
+// preferred_username: adopted without an expected user,
 // accepted when it matches one, and rejected when it differs or is missing.
 func TestLoggedInUser(t *testing.T) {
 	claims := map[string]any{"sub": "7ede7911", "preferred_username": "max"}

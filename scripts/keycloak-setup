@@ -180,18 +180,19 @@ for scope in oid4vc_natural_person_sd oid4vc_natural_person_jwt; do
     -s "credentialScopeName=${scope}"
 done
 
-echo "Creating user 'iss' ..."
+echo "Creating user 'max' ..."
 RESULT=$(kcadm create users -i -r "${REALM}" \
-  -s username="iss" \
-  -s lastName="Authorized Offer Issuer" \
-  -s email="iss@email.com" \
+  -s username="max" \
+  -s firstName="Max" \
+  -s lastName="Mustermann" \
+  -s email="max@email.com" \
   -s emailVerified="true" \
   -s enabled="true" \
   -s credentials='[{"type":"password","value":"password","temporary":false}]')
-ISS_USER_ID="${RESULT}"
+MAX_USER_ID="${RESULT}"
 
-echo "Assigning role 'credential-offer-create' to user 'iss' ..."
-kcadm add-roles -r "${REALM}" --uusername "iss" --rolename "credential-offer-create"
+echo "Assigning role 'credential-offer-create' to user 'max' ..."
+kcadm add-roles -r "${REALM}" --uusername "max" --rolename "credential-offer-create"
 
 echo "Creating user 'airline' ..."
 RESULT=$(kcadm create users -i -r "${REALM}" \

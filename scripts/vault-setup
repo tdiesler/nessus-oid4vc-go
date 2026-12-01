@@ -36,11 +36,6 @@ for p in $(vault policy list -format=json 2>/dev/null | jq -r '.[] | select(star
   vault policy delete "${p}" >/dev/null 2>&1 || true
 done
 
-echo "Resetting per-subject offer-write policies ..."
-for p in $(vault policy list -format=json 2>/dev/null | jq -r '.[] | select(startswith("subject-offer-write-"))'); do
-  vault policy delete "${p}" >/dev/null 2>&1 || true
-done
-
 echo "Resetting OIDC provider 'oid4vc' ..."
 vault delete identity/oidc/provider/oid4vc >/dev/null 2>&1 || true
 
@@ -75,31 +70,16 @@ vault auth enable userpass >/dev/null
 
 USERPASS_ACCESSOR="$(vault auth list -format=json | jq -r '."userpass/".accessor')"
 
-# Policy granting each subject read-only access to their own claims and their
-# own incoming offers, keyed by their own Identity entity name — one shared,
-# templated policy for all subjects.
+# Policy granting each subject read-only access to their own claims, keyed
+# by their own Identity entity name — one shared, templated policy for all
+# subjects.
 #
 echo "Writing policy 'subject-self' ..."
 vault policy write subject-self - >/dev/null <<'EOF'
 path "secret/data/subjects/{{identity.entity.name}}" {
   capabilities = ["read"]
 }
-
-path "secret/data/offers/{{identity.entity.name}}" {
-  capabilities = ["read"]
-}
 EOF
-
-# Issue #13: cross-entity data delivery. An issuer needs to hand a subject
-# data (e.g. a credential offer) that the subject then reads with their own,
-# already-held login token — no delegated minting required for the read side.
-# `{{identity.entity.name}}` templating only ever resolves to the *caller's*
-# own identity, so a writer can never get a templated grant onto someone
-# else's path; the write side instead uses a literal per-subject policy
-# (`subject-offer-write-<username>`, written in create_user below), kept on a
-# path (`secret/data/offers/<username>`) separate from the subject's own
-# self-managed claims at `secret/data/subjects/<username>`.
-#
 
 # Issue #13: delegated pre-authorized-code minting. Max (the issuer persona)
 # can mint a code for Alice without ever holding read access to her claims
@@ -129,6 +109,20 @@ vault write auth/token/roles/issuer-mint \
   orphan=true \
   token_type=service \
   explicit_max_ttl=1h >/dev/null
+
+# Credential offer creation: the issuer service asks Vault, with the
+# caller's own token, for its capabilities on
+# oid4vci/offers/<target-user>/<credential-configuration-id> and requires
+# "create". Nothing is stored there — the path only names the permission,
+# so a policy can grant it per target user, per credential configuration
+# ("oid4vci/offers/+/<config>"), or, as here, for any of them.
+#
+echo "Writing policy 'offer-create' ..."
+vault policy write offer-create - >/dev/null <<'EOF'
+path "oid4vci/offers/*" {
+  capabilities = ["create"]
+}
+EOF
 
 # OIDC Identity Provider: Vault acting as the OAuth/OIDC Authorization
 # Server for the plain Authorization Code flow (issue #13's other bullet).
@@ -188,6 +182,7 @@ create_user() {
   echo "Creating identity entity '${username}' ..."
   local entity_id
   entity_id="$(vault write -field=id -f identity/entity name="${username}" \
+    metadata=id="${username}" \
     metadata=firstName="${first_name}" \
     metadata=familyName="${family_name}" \
     metadata=email="${email}")"
@@ -210,13 +205,6 @@ create_user() {
     vault policy write "subject-claims-${username}" - >/dev/null <<EOF
 path "secret/data/subjects/${username}" {
   capabilities = ["read"]
-}
-EOF
-
-    echo "Writing policy 'subject-offer-write-${username}' ..."
-    vault policy write "subject-offer-write-${username}" - >/dev/null <<EOF
-path "secret/data/offers/${username}" {
-  capabilities = ["create", "update"]
 }
 EOF
   fi
@@ -245,15 +233,8 @@ create_user "${ROLE_HOLDER}" "alice" "Alice" "Wonderland" "alice@email.com"
 #
 create_user "${ROLE_ISSUER}" "max" "Max" "Mustermann" "max@email.com"
 
-# Simplification for this demo: grant max's standing token direct write
-# access to Alice's offer path, rather than minting a short-lived token
-# scoped to just "subject-offer-write-alice" the way issuer-mint does for
-# reads. A stricter version would mint here too; the point being
-# demonstrated is the read side (Alice using her own login token), not
-# re-proving the delegated-minting mechanic.
-#
-echo "Granting issuer 'max' write access to Alice's offer path ..."
-vault write auth/userpass/users/max token_policies="issuer-mint,subject-offer-write-alice" >/dev/null
+echo "Granting issuer 'max' credential offer creation ..."
+vault write auth/userpass/users/max token_policies="issuer-mint,offer-create" >/dev/null
 
 # Demonstrate: Alice drives a standard OAuth 2.0 Authorization Code flow
 # against Vault's own OIDC provider, and ends up viewing her own claims via
@@ -315,19 +296,6 @@ echo "Redeemed token's policies: $(vault token lookup -format=json "${REDEEMED_T
 
 echo "Fetching Alice's claims using the redeemed token, to prove delegated minting works end-to-end ..."
 VAULT_TOKEN="${REDEEMED_TOKEN}" vault kv get -mount=secret subjects/alice
-
-# Demonstrate: Max writes an offer to Alice's dedicated offer path — a
-# namespace they can write but never read — and Alice reads it back with her
-# own, already-held login token. No delegated minting needed on the read
-# side; the only new grant was max's write access to one literal path.
-#
-echo
-echo "Max writes an offer to Alice's offer path ..."
-VAULT_TOKEN="${MAX_TOKEN}" vault kv put -mount=secret offers/alice \
-  message="You have a pending credential offer" issuedBy="max" >/dev/null
-
-echo "Alice reads the offer using her own existing login token ..."
-VAULT_TOKEN="${ALICE_TOKEN}" vault kv get -mount=secret offers/alice
 
 echo
 echo "Vault setup complete"

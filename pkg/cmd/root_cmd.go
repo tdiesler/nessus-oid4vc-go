@@ -33,6 +33,7 @@ func NewRootCmd() *cobra.Command {
 		NewLoginCmd(),
 		NewLogoutCmd(),
 		NewKeyCmd(),
+		NewOfferCmd(),
 		NewRunServerCmd(),
 		NewShowCmd(),
 		NewSwitchCmd(),

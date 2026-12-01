@@ -11,6 +11,7 @@ import (
 
 	"github.com/chromedp/chromedp"
 	log "github.com/tdiesler/nessus-oid4vc-go/pkg/common"
+	"github.com/tdiesler/nessus-oid4vc-go/pkg/protocol"
 )
 
 // BrowserAuthorizer completes an OAuth 2.0 AuthorizationRequest the way a
@@ -18,7 +19,7 @@ import (
 // authorization server presents.
 // Returns an authorization code on success.
 type BrowserAuthorizer interface {
-	Authorize(req *AuthorizationRequest, username, password string) (string, error)
+	Authorize(req *protocol.AuthorizationRequest, username, password string) (string, error)
 }
 
 var _ BrowserAuthorizer = (*ChromeAuthorizer)(nil)
@@ -38,7 +39,7 @@ func NewChromeAuthorizer() (*ChromeAuthorizer, error) {
 // server-side HTML login page); its bundled UI is what shows a login form
 // and performs the userpass login before continuing the authorize flow. So
 // this drives that UI rather than calling the API directly.
-func (c *ChromeAuthorizer) Authorize(req *AuthorizationRequest, username, password string) (string, error) {
+func (c *ChromeAuthorizer) Authorize(req *protocol.AuthorizationRequest, username, password string) (string, error) {
 	redirectURI, err := url.Parse(req.RedirectUri)
 	if err != nil {
 		return "", fmt.Errorf("parse redirect_uri %q: %w", req.RedirectUri, err)

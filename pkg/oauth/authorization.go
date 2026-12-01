@@ -2,76 +2,11 @@ package oauth
 
 import (
 	"fmt"
-	"net/url"
 
 	co "github.com/tdiesler/nessus-oid4vc-go/pkg/common"
+	"github.com/tdiesler/nessus-oid4vc-go/pkg/protocol"
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/vault"
 )
-
-// AuthorizationRequest ================================================================================================
-
-// AuthorizationRequest is a general OAuth 2.0 Authorization Request: a GET
-// against an authorization server's authorization endpoint. The shape is
-// shared across grant types (Authorization Code, RFC 6749 §4.1.1; Implicit,
-// §4.2.1; ...) — they differ only in response_type.
-type AuthorizationRequest struct {
-	Endpoint string
-
-	// ClientId is REQUIRED.
-	ClientId string
-	// ResponseType is REQUIRED; "code" for the Authorization Code grant.
-	ResponseType string
-
-	// RedirectUri is OPTIONAL.
-	RedirectUri string
-	// Scope is OPTIONAL.
-	Scope string
-}
-
-// NewAuthorizationRequest constructs an AuthorizationRequest. endpoint and
-// clientId are required, as is response_type — defaulted here to "code"
-// (the Authorization Code grant) as a convenience; override it via
-// WithResponseType for other grants. redirectUri and scope are optional,
-// left to the With* methods.
-func NewAuthorizationRequest(endpoint, clientId string) *AuthorizationRequest {
-	return &AuthorizationRequest{
-		Endpoint:     endpoint,
-		ClientId:     clientId,
-		ResponseType: "code",
-	}
-}
-
-func (req *AuthorizationRequest) WithRedirectUri(redirectUri string) *AuthorizationRequest {
-	req.RedirectUri = redirectUri
-	return req
-}
-
-func (req *AuthorizationRequest) WithResponseType(responseType string) *AuthorizationRequest {
-	req.ResponseType = responseType
-	return req
-}
-
-func (req *AuthorizationRequest) WithScope(scope string) *AuthorizationRequest {
-	req.Scope = scope
-	return req
-}
-
-// ToRequestUrl renders the request as the URL a user-agent is sent to.
-// RedirectUri and Scope are omitted entirely when unset, since they're
-// optional — unlike an empty client_id or response_type, an empty
-// redirect_uri/scope parameter is not the same thing as omitting it.
-func (req *AuthorizationRequest) ToRequestUrl() string {
-	q := url.Values{}
-	q.Set("client_id", req.ClientId)
-	q.Set("response_type", req.ResponseType)
-	if req.RedirectUri != "" {
-		q.Set("redirect_uri", req.RedirectUri)
-	}
-	if req.Scope != "" {
-		q.Set("scope", req.Scope)
-	}
-	return req.Endpoint + "?" + q.Encode()
-}
 
 // AuthorizationAccessor ===============================================================================================
 
@@ -111,7 +46,7 @@ func (s *AuthorizationAccessor) CodeFlowAuthorization(client, scope, username, p
 	}
 
 	// Build the Authorization Request.
-	authReq := NewAuthorizationRequest(metadata.AuthorizationEndpoint, clientId).
+	authReq := protocol.NewAuthorizationRequest(metadata.AuthorizationEndpoint, clientId).
 		WithRedirectUri(cfg.RedirectUri).
 		WithScope(scope)
 

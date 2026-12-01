@@ -108,6 +108,134 @@ func TestVcGetRefreshesNearExpiryToken(t *testing.T) {
 	require.False(t, conn.Token.Expired())
 }
 
+// TestVcRedeem logs in as the Keycloak realm's offer-creating user and
+// creates two credential offers bound to alice — a pre-authorized_code
+// grant offer, then an authorization_code grant offer — which alice's
+// wallet fetches. Alice then redeems both with vc redeem --from-offer,
+// without naming herself: the pre-authorized offer (index 1) without any
+// login, leaving the offer-creating user current, then the
+// authorization_code offer (then the only one) with a headless login as
+// alice, making her current. Each must store a freshly issued credential
+// for alice — both under the same credential identifier, Keycloak's for
+// that configuration — and remove the offer. Offers the wallet already
+// holds are cleared first.
+func TestVcRedeem(t *testing.T) {
+	iss := holder.IssuerKeycloak
+	credentialIdentifier := "oid4vc_natural_person_jwt_0000"
+
+	snapshot := oid4vci.TakeWalletSnapshot(t, iss)
+	defer func() { _ = snapshot.Restore() }()
+
+	clearOffers(t, iss)
+
+	create := NewKeyCreateOpts()
+	create.Issuer = iss
+	create.User = co.UserAlice
+	require.NoError(t, create.Run())
+
+	login := NewLoginOpts()
+	login.Issuer = iss
+	login.User = co.UserMax
+	login.Password = co.UserPassword
+	require.NoError(t, login.Run())
+
+	for _, preAuth := range []bool{true, false} {
+		offer := NewOfferCreateOpts()
+		offer.Issuer = iss
+		offer.CredentialConfigurationId = "oid4vc_natural_person_jwt"
+		offer.PreAuth = preAuth
+		offer.TargetUser = co.UserAlice
+		require.NoError(t, offer.Run())
+
+		fetch := NewOfferGetOpts()
+		fetch.Issuer = iss
+		require.NoError(t, fetch.Run())
+	}
+
+	redeem := NewVcRedeemOpts()
+	redeem.Issuer = iss
+	redeem.FromOffer = true
+	redeem.Index = 1
+	require.NoError(t, redeem.Run())
+
+	conn := aliceConnection(t, iss)
+	require.Len(t, conn.CredentialOffers, 1)
+	require.NotNil(t, conn.CredentialOffers[0].Grants.AuthorizationCode)
+	preAuthVc := conn.Credentials[credentialIdentifier]
+	require.NotEmpty(t, preAuthVc)
+	requireCurrentUser(t, iss, co.UserMax)
+
+	redeem.Index = 0
+	redeem.Password = co.UserPassword
+	require.NoError(t, redeem.Run())
+	requireCurrentUser(t, iss, co.UserAlice)
+
+	conn = aliceConnection(t, iss)
+	require.Empty(t, conn.CredentialOffers)
+	authCodeVc := conn.Credentials[credentialIdentifier]
+	require.NotEmpty(t, authCodeVc)
+	require.NotEqual(t, preAuthVc, authCodeVc)
+	require.NotNil(t, conn.Token)
+}
+
+// TestVcRedeemVaultOffer drives the authorization_code offer flow
+// against the vault issuer end to end: max logs in and creates an offer
+// of natural_person_sd bound to alice — a pre-authorized offer is refused
+// — which alice's wallet fetches; alice then redeems it with vc redeem
+// --from-offer and a headless login as herself. That must store a freshly
+// issued credential for alice, remove the offer, and make alice current.
+// Offers the wallet already holds are cleared first.
+func TestVcRedeemVaultOffer(t *testing.T) {
+	iss := holder.IssuerVault
+
+	snapshot := oid4vci.TakeWalletSnapshot(t, iss)
+	defer func() { _ = snapshot.Restore() }()
+
+	clearOffers(t, iss)
+
+	key := NewKeyCreateOpts()
+	key.Issuer = iss
+	key.User = co.UserAlice
+	require.NoError(t, key.Run())
+
+	login := NewLoginOpts()
+	login.Issuer = iss
+	login.User = co.UserMax
+	login.Password = co.UserPassword
+	require.NoError(t, login.Run())
+
+	create := NewOfferCreateOpts()
+	create.Issuer = iss
+	create.CredentialConfigurationId = "natural_person_sd"
+	create.TargetUser = co.UserAlice
+	create.PreAuth = true
+	require.ErrorContains(t, create.Run(), "only authorization_code")
+
+	create.PreAuth = false
+	require.NoError(t, create.Run())
+
+	fetch := NewOfferGetOpts()
+	fetch.Issuer = iss
+	require.NoError(t, fetch.Run())
+
+	conn := aliceConnection(t, iss)
+	require.Empty(t, conn.CredentialOfferURIs)
+	require.Len(t, conn.CredentialOffers, 1)
+	require.NotNil(t, conn.CredentialOffers[0].Grants.AuthorizationCode)
+
+	redeem := NewVcRedeemOpts()
+	redeem.Issuer = iss
+	redeem.FromOffer = true
+	redeem.Password = co.UserPassword
+	require.NoError(t, redeem.Run())
+	requireCurrentUser(t, iss, co.UserAlice)
+
+	conn = aliceConnection(t, iss)
+	require.Empty(t, conn.CredentialOffers)
+	require.NotEmpty(t, conn.Credentials["natural_person_sd_0000"])
+	require.NotNil(t, conn.Token)
+}
+
 // Private ---------------------------------------------------------------------------------------------------------------
 
 // encodeJSONSegment JSON-marshals v and base64url-encodes it, the way a
@@ -117,4 +245,11 @@ func encodeJSONSegment(t *testing.T, v any) string {
 	data, err := json.Marshal(v)
 	require.NoError(t, err)
 	return base64.RawURLEncoding.EncodeToString(data)
+}
+
+// requireCurrentUser requires iss's current user to be username.
+func requireCurrentUser(t *testing.T, iss, username string) {
+	_, current, err := holder.CurrentState(iss)
+	require.NoError(t, err)
+	require.Equal(t, username, current)
 }
