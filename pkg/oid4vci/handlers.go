@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 
+	co "github.com/tdiesler/nessus-oid4vc-go/pkg/common"
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/protocol"
 )
 
@@ -17,7 +18,10 @@ import (
 // /userinfo, /revoke, the JWKS document /token's id_tokens verify
 // against, and credential offer creation and resolution. This file holds every HTTP-specific concern (routes,
 // request/response encoding), kept separate from CredentialIssuer's own
-// protocol logic.
+// protocol logic. Errors the protocol logic reports as a
+// protocol.ErrorResponse are rendered in the form each endpoint's spec
+// requires; any other error is an internal one, logged and reported as a
+// 500 server_error without its details.
 func NewMux(ci *CredentialIssuer) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /.well-known/openid-configuration", handleDiscovery(ci))
@@ -42,9 +46,11 @@ func NewMux(ci *CredentialIssuer) *http.ServeMux {
 // hidden fields rather than
 // server-side session state, since there's nothing sensitive in them that
 // the holder's own user-agent didn't already supply in the GET request.
+// A rejected login renders the form again, with its error above it.
 var loginFormTemplate = template.Must(template.New("login").Parse(`<!DOCTYPE html>
 <html>
 <body>
+{{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
 <form method="POST" action="/authorize">
 <input type="hidden" name="client_id" value="{{.ClientId}}">
 <input type="hidden" name="redirect_uri" value="{{.RedirectUri}}">
@@ -65,22 +71,34 @@ type loginFormData struct {
 	Scope       string
 	State       string
 	IssuerState string
+	Error       string
 }
 
+// handleAuthorizeForm serves the authorization endpoint's login form. An
+// unregistered client_id/redirect_uri is reported directly; once they're
+// valid, errors are redirected to redirect_uri (RFC 6749 §4.1.2.1).
 func handleAuthorizeForm(ci *CredentialIssuer) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		authRequest := protocol.ParseAuthorizationRequest(r.URL.Query())
-		if err := ci.ValidateAuthorizationRequest(authRequest.ClientId, authRequest.RedirectUri, authRequest.ResponseType); err != nil {
+		if err := ci.ValidateRedirectUri(authRequest.ClientId, authRequest.RedirectUri); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		if err := ci.ValidateAuthorizationRequest(authRequest.ClientId, authRequest.RedirectUri, authRequest.ResponseType); err != nil {
+			redirectAuthorizationError(w, r, authRequest, err)
+			return
+		}
 
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		data := loginFormData{ClientId: authRequest.ClientId, RedirectUri: authRequest.RedirectUri, Scope: authRequest.Scope, State: authRequest.State, IssuerState: authRequest.IssuerState}
-		_ = loginFormTemplate.Execute(w, data)
+		writeLoginForm(w, http.StatusOK, data)
 	}
 }
 
+// handleAuthorizeLogin completes the login the form submits, redirecting
+// to redirect_uri with the authorization code — or, once
+// client_id/redirect_uri are valid, with the error (RFC 6749 §4.1.2.1). A
+// rejected username/password renders the form again instead, so the user
+// can retry.
 func handleAuthorizeLogin(ci *CredentialIssuer) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if err := r.ParseForm(); err != nil {
@@ -91,10 +109,22 @@ func handleAuthorizeLogin(ci *CredentialIssuer) http.HandlerFunc {
 		// The login form re-posts the authorization request's parameters
 		// alongside the user's credentials.
 		authRequest := protocol.ParseAuthorizationRequest(r.Form)
+		if err := ci.ValidateRedirectUri(authRequest.ClientId, authRequest.RedirectUri); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+
+		// Log in, and mint the authorization code
 		code, err := ci.CompleteLogin(authRequest.ClientId, authRequest.RedirectUri, authRequest.Scope, authRequest.IssuerState,
 			r.FormValue("username"), r.FormValue("password"))
+		if errors.Is(err, errLoginFailed) {
+			data := loginFormData{ClientId: authRequest.ClientId, RedirectUri: authRequest.RedirectUri, Scope: authRequest.Scope, State: authRequest.State, IssuerState: authRequest.IssuerState,
+				Error: "Invalid username or password."}
+			writeLoginForm(w, http.StatusUnauthorized, data)
+			return
+		}
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusUnauthorized)
+			redirectAuthorizationError(w, r, authRequest, err)
 			return
 		}
 
@@ -113,27 +143,21 @@ func handleAuthorizeLogin(ci *CredentialIssuer) http.HandlerFunc {
 // response type is supported.
 func handleCreateCredentialOffer(ci *CredentialIssuer) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		const prefix = "Bearer "
-		auth := r.Header.Get("Authorization")
-		if !strings.HasPrefix(auth, prefix) {
-			http.Error(w, "missing bearer token", http.StatusUnauthorized)
+		accessToken, ok := bearerToken(w, r)
+		if !ok {
 			return
 		}
 
 		offerRequest := protocol.ParseCreateCredentialOfferRequest(r.URL.Query())
 		if offerRequest.Type != "" && offerRequest.Type != protocol.OfferResponseUri {
-			http.Error(w, fmt.Sprintf("unsupported response type %q", offerRequest.Type), http.StatusBadRequest)
+			writeBearerError(w, protocol.NewErrorResponse(protocol.ErrorInvalidRequest, "unsupported response type %q", offerRequest.Type))
 			return
 		}
 
-		offer, err := ci.CreateCredentialOffer(strings.TrimPrefix(auth, prefix), offerRequest.CredentialConfigurationId, offerRequest.TargetUser,
+		offer, err := ci.CreateCredentialOffer(accessToken, offerRequest.CredentialConfigurationId, offerRequest.TargetUser,
 			offerRequest.PreAuthorized, offerRequest.TxCode)
-		if errors.Is(err, errOfferNotPermitted) {
-			http.Error(w, err.Error(), http.StatusForbidden)
-			return
-		}
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			writeBearerError(w, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, offer)
@@ -142,26 +166,28 @@ func handleCreateCredentialOffer(ci *CredentialIssuer) http.HandlerFunc {
 
 func handleCredential(ci *CredentialIssuer) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		const prefix = "Bearer "
-		auth := r.Header.Get("Authorization")
-		if !strings.HasPrefix(auth, prefix) {
-			http.Error(w, "missing bearer token", http.StatusUnauthorized)
+		accessToken, ok := bearerToken(w, r)
+		if !ok {
 			return
 		}
 
 		var req protocol.CredentialRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			writeBearerError(w, protocol.NewErrorResponse(protocol.ErrorInvalidCredentialRequest, "decode credential request: %v", err))
+			return
+		}
+		if req.CredentialIdentifier == "" {
+			writeBearerError(w, protocol.NewErrorResponse(protocol.ErrorInvalidCredentialRequest, "credential_identifier is required"))
 			return
 		}
 		if len(req.Proofs.Jwt) != 1 {
-			http.Error(w, "exactly one jwt proof is required", http.StatusBadRequest)
+			writeBearerError(w, protocol.NewErrorResponse(protocol.ErrorInvalidProof, "exactly one jwt proof is required"))
 			return
 		}
 
-		credential, err := ci.IssueCredential(strings.TrimPrefix(auth, prefix), req.CredentialIdentifier, req.Proofs.Jwt[0])
+		credential, err := ci.IssueCredential(accessToken, req.CredentialIdentifier, req.Proofs.Jwt[0])
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusUnauthorized)
+			writeBearerError(w, err)
 			return
 		}
 
@@ -228,13 +254,13 @@ func handleRevoke(ci *CredentialIssuer) http.HandlerFunc {
 func handleToken(ci *CredentialIssuer) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if err := r.ParseForm(); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			writeTokenError(w, protocol.NewErrorResponse(protocol.ErrorInvalidRequest, "%v", err))
 			return
 		}
 
 		req, err := protocol.ParseTokenRequest(r.Form)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			writeTokenError(w, protocol.NewErrorResponse(protocol.ErrorInvalidRequest, "%v", err))
 			return
 		}
 
@@ -247,10 +273,10 @@ func handleToken(ci *CredentialIssuer) http.HandlerFunc {
 		case protocol.GrantTypePreAuthorizedCode:
 			token, err = ci.ExchangePreAuthorizedCode(req.PreAuthorizedCode, req.TxCode, req.ClientId)
 		default:
-			err = fmt.Errorf("unsupported grant_type %q", req.GrantType)
+			err = protocol.NewErrorResponse(protocol.ErrorUnsupportedGrantType, "unsupported grant_type %q", req.GrantType)
 		}
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			writeTokenError(w, err)
 			return
 		}
 
@@ -260,16 +286,14 @@ func handleToken(ci *CredentialIssuer) http.HandlerFunc {
 
 func handleUserInfo(ci *CredentialIssuer) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		const prefix = "Bearer "
-		auth := r.Header.Get("Authorization")
-		if !strings.HasPrefix(auth, prefix) {
-			http.Error(w, "missing bearer token", http.StatusUnauthorized)
+		accessToken, ok := bearerToken(w, r)
+		if !ok {
 			return
 		}
 
-		claims, err := ci.UserInfo(strings.TrimPrefix(auth, prefix))
+		claims, err := ci.UserInfo(accessToken)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusUnauthorized)
+			writeBearerError(w, err)
 			return
 		}
 
@@ -277,8 +301,105 @@ func handleUserInfo(ci *CredentialIssuer) http.HandlerFunc {
 	}
 }
 
+// bearerToken returns r's Bearer access token (RFC 6750 §2.1). Without
+// one, it answers 401 with a bare Bearer challenge — no error code, since
+// the request carried no authentication at all (RFC 6750 §3.1) — and
+// reports false.
+func bearerToken(w http.ResponseWriter, r *http.Request) (string, bool) {
+	const prefix = "Bearer "
+	auth := r.Header.Get("Authorization")
+	if !strings.HasPrefix(auth, prefix) {
+		w.Header().Set("WWW-Authenticate", "Bearer")
+		w.WriteHeader(http.StatusUnauthorized)
+		return "", false
+	}
+	return strings.TrimPrefix(auth, prefix), true
+}
+
+// challengeValue makes description safe as a WWW-Authenticate quoted
+// error_description, which excludes '"' and '\\' (RFC 6750 §3).
+func challengeValue(description string) string {
+	return strings.NewReplacer(`"`, "'", `\\`, "").Replace(description)
+}
+
+// errorResponseOf returns the protocol.ErrorResponse err carries, or —
+// for an internal error, which it logs — a server_error without err's
+// details.
+func errorResponseOf(err error) *protocol.ErrorResponse {
+	var errResp *protocol.ErrorResponse
+	if errors.As(err, &errResp) {
+		return errResp
+	}
+	co.ErrorE(err)
+	return protocol.NewErrorResponse(protocol.ErrorServerError, "internal server error")
+}
+
+// redirectAuthorizationError redirects to authRequest's redirect_uri with
+// err as an authorization error response, echoing its state (RFC 6749
+// §4.1.2.1). Only call this once client_id/redirect_uri are validated.
+func redirectAuthorizationError(w http.ResponseWriter, r *http.Request, authRequest *protocol.AuthorizationRequest, err error) {
+	callback, err := protocol.NewAuthorizationErrorResponse(errorResponseOf(err), authRequest.State).ToRedirectUrl(authRequest.RedirectUri)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	http.Redirect(w, r, callback, http.StatusFound)
+}
+
+// writeBearerError answers a request to a Bearer-protected endpoint with
+// err as a JSON error response. RFC 6750's own codes also get their status
+// and a WWW-Authenticate challenge (RFC 6750 §3, §3.1); other codes — e.g.
+// OID4VCI's Credential Endpoint errors (OID4VCI §8.3.1) — are a 400, and a
+// server_error a 500.
+func writeBearerError(w http.ResponseWriter, err error) {
+	errResp := errorResponseOf(err)
+
+	status := http.StatusBadRequest
+	switch errResp.Code {
+	case protocol.ErrorInvalidToken:
+		status = http.StatusUnauthorized
+	case protocol.ErrorInsufficientScope:
+		status = http.StatusForbidden
+	case protocol.ErrorServerError:
+		status = http.StatusInternalServerError
+	}
+
+	switch errResp.Code {
+	case protocol.ErrorInvalidRequest, protocol.ErrorInvalidToken, protocol.ErrorInsufficientScope:
+		challenge := fmt.Sprintf(`Bearer error="%s"`, errResp.Code)
+		if errResp.Description != "" {
+			challenge += fmt.Sprintf(`, error_description="%s"`, challengeValue(errResp.Description))
+		}
+		w.Header().Set("WWW-Authenticate", challenge)
+	}
+
+	writeJSON(w, status, errResp)
+}
+
+// writeJSON answers with v as a JSON body and status.
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+// writeLoginForm renders the login form for data with status.
+func writeLoginForm(w http.ResponseWriter, status int, data loginFormData) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	_ = loginFormTemplate.Execute(w, data)
+}
+
+// writeTokenError answers a token request with err as a JSON error
+// response (RFC 6749 §5.2): a 400, or a 500 for a server_error. Clients
+// here are public, authenticating with no scheme a 401's WWW-Authenticate
+// could name, so invalid_client is a 400 too.
+func writeTokenError(w http.ResponseWriter, err error) {
+	errResp := errorResponseOf(err)
+
+	status := http.StatusBadRequest
+	if errResp.Code == protocol.ErrorServerError {
+		status = http.StatusInternalServerError
+	}
+	writeJSON(w, status, errResp)
 }

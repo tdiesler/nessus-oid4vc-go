@@ -109,6 +109,7 @@ func TestCreateCredentialOfferRejections(t *testing.T) {
 	aliceToken := loginAs(t, oauth, co.UserAlice)
 	_, err = oauth.CreateCredentialOffer(aliceToken.AccessToken, "natural_person_sd", co.UserAlice, false, false)
 	require.ErrorContains(t, err, "403")
+	require.ErrorContains(t, err, protocol.ErrorInsufficientScope)
 
 	maxToken := loginAs(t, oauth, co.UserMax)
 	_, err = oauth.CreateCredentialOffer(maxToken.AccessToken, "natural_person_sd", co.UserAlice, false, true)
@@ -134,9 +135,9 @@ func TestCredentialOfferRedemption(t *testing.T) {
 	issuerState := offer.Grants.AuthorizationCode.IssuerState
 
 	_, err = oauth.WithIssuerState("unknown:state").Authorize(co.UserAlice, co.UserPassword)
-	require.Error(t, err)
+	require.ErrorContains(t, err, protocol.ErrorInvalidRequest)
 	_, err = oauth.WithIssuerState(issuerState).Authorize(co.UserMax, co.UserPassword)
-	require.ErrorContains(t, err, `credential offer is not for "max"`)
+	require.ErrorContains(t, err, protocol.ErrorAccessDenied+`: credential offer is not for "max"`)
 
 	token := loginAs(t, oauth.WithIssuerState(issuerState), co.UserAlice)
 	require.Equal(t, []protocol.AuthorizationDetail{
@@ -214,8 +215,10 @@ func TestPreAuthorizedCodeRedemption(t *testing.T) {
 	require.NoError(t, err)
 	anonymous.WithClientId("")
 	_, err = anonymous.ExchangePreAuthorizedCode(grant.PreAuthorizedCode, "")
+	require.ErrorContains(t, err, `"error":"invalid_request"`)
 	require.ErrorContains(t, err, "invalid tx_code")
 	_, err = anonymous.ExchangePreAuthorizedCode(grant.PreAuthorizedCode, "WRONG0")
+	require.ErrorContains(t, err, `"error":"invalid_grant"`)
 	require.ErrorContains(t, err, "invalid tx_code")
 
 	token, err := anonymous.ExchangePreAuthorizedCode(grant.PreAuthorizedCode, offerURI.TxCode)

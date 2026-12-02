@@ -8,6 +8,22 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// TestAuthorizationErrorResponseToRedirectUrl confirms an error response
+// redirects with error, error_description, and state, and no code.
+func TestAuthorizationErrorResponseToRedirectUrl(t *testing.T) {
+	errResp := NewErrorResponse(ErrorUnsupportedResponseType, "unsupported response_type %q", "token")
+	redirectUrl, err := NewAuthorizationErrorResponse(errResp, "xyz").ToRedirectUrl("http://localhost:8400/callback")
+	require.NoError(t, err)
+
+	callback, err := url.Parse(redirectUrl)
+	require.NoError(t, err)
+	require.Equal(t, url.Values{
+		"error":             {ErrorUnsupportedResponseType},
+		"error_description": {`unsupported response_type "token"`},
+		"state":             {"xyz"},
+	}, callback.Query())
+}
+
 // TestAuthorizationRequestToRequestUrl confirms ToRequestUrl always renders
 // client_id and response_type, and renders redirect_uri, scope, state, and
 // issuer_state only when set.
@@ -45,6 +61,7 @@ func TestAuthorizationResponseErr(t *testing.T) {
 
 	resp = ParseAuthorizationResponse(url.Values{"error": {"access_denied"}, "error_description": {"user cancelled"}})
 	require.EqualError(t, resp.Err(), "access_denied: user cancelled")
+	require.Equal(t, NewErrorResponse(ErrorAccessDenied, "user cancelled"), resp.Err())
 }
 
 // TestAuthorizationResponseToRedirectUrl confirms ToRedirectUrl adds the

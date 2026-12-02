@@ -86,7 +86,10 @@ current as new conventions get established.
   where their shape comes from instead.
 - `pkg/oid4vci`'s core protocol logic is separated from its `net/http`
   transport: `handlers.go` is the only file in the package that knows about
-  `net/http`.
+  `net/http`. The core logic reports every client-attributable failure as a
+  `protocol.ErrorResponse` carrying the spec's error code; `handlers.go`
+  renders it in the form the endpoint's spec requires, and treats any other
+  error as internal (500 `server_error`, details logged, not returned).
 - Wallets only ever talk to our issuer service — never directly to Vault,
   even where Vault exposes a usable raw endpoint (e.g. its own OIDC Provider,
   or `sys/wrapping/unwrap`). Reasons: (1) Vault has no concept of OID4VCI

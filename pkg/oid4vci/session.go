@@ -139,7 +139,7 @@ func (s *SessionStore) RedeemCode(code string) (*Session, error) {
 	session, ok := s.codes[code]
 	delete(s.codes, code)
 	if !ok || session.Expired() {
-		return nil, fmt.Errorf("invalid or expired authorization code")
+		return nil, protocol.NewErrorResponse(protocol.ErrorInvalidGrant, "invalid or expired authorization code")
 	}
 	return session, nil
 }
@@ -154,7 +154,7 @@ func (s *SessionStore) RedeemRefreshToken(refreshToken string) (*Session, error)
 	session, ok := s.refreshTokens[refreshToken]
 	delete(s.refreshTokens, refreshToken)
 	if !ok || session.Expired() {
-		return nil, fmt.Errorf("invalid or expired refresh token")
+		return nil, protocol.NewErrorResponse(protocol.ErrorInvalidGrant, "invalid or expired refresh token")
 	}
 	return session, nil
 }
@@ -169,7 +169,7 @@ func (s *SessionStore) RevokeAccessToken(accessToken string) (*Session, error) {
 	session, ok := s.tokens[accessToken]
 	delete(s.tokens, accessToken)
 	if !ok || session.Expired() {
-		return nil, fmt.Errorf("invalid or expired access token")
+		return nil, protocol.NewErrorResponse(protocol.ErrorInvalidToken, "invalid or expired access token")
 	}
 	return session, nil
 }
@@ -181,7 +181,7 @@ func (s *SessionStore) Session(accessToken string) (*Session, error) {
 
 	session, ok := s.tokens[accessToken]
 	if !ok || session.Expired() {
-		return nil, fmt.Errorf("invalid or expired access token")
+		return nil, protocol.NewErrorResponse(protocol.ErrorInvalidToken, "invalid or expired access token")
 	}
 	return session, nil
 }
@@ -210,7 +210,7 @@ func (s *NonceStore) Consume(nonce string) error {
 	expiresAt, ok := s.nonces[nonce]
 	delete(s.nonces, nonce)
 	if !ok || time.Now().After(expiresAt) {
-		return fmt.Errorf("invalid or expired nonce")
+		return protocol.NewErrorResponse(protocol.ErrorInvalidNonce, "invalid or expired nonce")
 	}
 	return nil
 }

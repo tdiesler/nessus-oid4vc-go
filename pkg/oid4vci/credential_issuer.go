@@ -31,9 +31,10 @@ const (
 	offerTTL        = 1 * time.Hour
 )
 
-// errOfferNotPermitted marks CreateCredentialOffer's refusal for a caller
-// lacking the Vault permission to create the requested offer.
-var errOfferNotPermitted = errors.New("not permitted to create this credential offer")
+// errLoginFailed marks CompleteLogin's rejection of the submitted
+// username/password, which the login form reports in place rather than
+// ending the authorization request.
+var errLoginFailed = errors.New("login failed")
 
 // CredentialIssuer =======================================================================================================
 
@@ -162,7 +163,7 @@ func (ci *CredentialIssuer) AuthorizedCredentialConfigurationId(accessToken, cre
 			}
 		}
 	}
-	return "", fmt.Errorf("access token is not authorized for credential identifier %q", credentialIdentifier)
+	return "", protocol.NewErrorResponse(protocol.ErrorUnknownCredentialIdentifier, "access token is not authorized for credential identifier %q", credentialIdentifier)
 }
 
 // CompleteLogin authenticates username/password against Vault's userpass
@@ -180,19 +181,19 @@ func (ci *CredentialIssuer) CompleteLogin(clientId, redirectUri, scope, issuerSt
 	if issuerState != "" {
 		var err error
 		if offer, err = ci.offers.ByIssuerState(issuerState); err != nil {
-			return "", err
+			return "", protocol.NewErrorResponse(protocol.ErrorInvalidRequest, "issuer_state: %v", err)
 		}
 	}
 
 	vaultToken, err := vault.UserpassLogin(username, password)
 	if err != nil {
-		return "", fmt.Errorf("login %q: %w", username, err)
+		return "", fmt.Errorf("%w: %q: %v", errLoginFailed, username, err)
 	}
 
 	session := NewSession(username, vaultToken, clientId, redirectUri, scope, codeTTL)
 	if offer != nil {
 		if username != offer.TargetUser {
-			return "", fmt.Errorf("credential offer is not for %q", username)
+			return "", protocol.NewErrorResponse(protocol.ErrorAccessDenied, "credential offer is not for %q", username)
 		}
 		session.WithOfferId(offer.OfferId)
 	}
@@ -219,14 +220,14 @@ func (ci *CredentialIssuer) CreateCredentialOffer(accessToken, credentialConfigu
 		return nil, err
 	}
 	if txCode && !preAuth {
-		return nil, fmt.Errorf("a tx_code requires a pre-authorized offer")
+		return nil, protocol.NewErrorResponse(protocol.ErrorInvalidRequest, "a tx_code requires a pre-authorized offer")
 	}
 	config, ok := ci.cfg.CredentialConfigurationById(credentialConfigurationId)
 	if !ok {
-		return nil, fmt.Errorf("credential configuration %q not found", credentialConfigurationId)
+		return nil, protocol.NewErrorResponse(protocol.ErrorInvalidRequest, "credential configuration %q not found", credentialConfigurationId)
 	}
 	if targetUser == "" {
-		return nil, fmt.Errorf("a credential offer requires a target user")
+		return nil, protocol.NewErrorResponse(protocol.ErrorInvalidRequest, "a credential offer requires a target user")
 	}
 
 	// Ask Vault whether the caller may create this offer
@@ -236,13 +237,13 @@ func (ci *CredentialIssuer) CreateCredentialOffer(accessToken, credentialConfigu
 		return nil, err
 	}
 	if !slices.Contains(capabilities, "create") {
-		return nil, fmt.Errorf("%w: %q for %q", errOfferNotPermitted, credentialConfigurationId, targetUser)
+		return nil, protocol.NewErrorResponse(protocol.ErrorInsufficientScope, "not permitted to create a %q credential offer for %q", credentialConfigurationId, targetUser)
 	}
 
 	// Create the offer with its grant
 	offer, err := NewOfferState(ci.Issuer, []string{credentialConfigurationId}, targetUser, session.Subject, offerTTL)
 	if err != nil {
-		return nil, err
+		return nil, protocol.NewErrorResponse(protocol.ErrorInvalidRequest, "%v", err)
 	}
 	offer.WithAuthorizationDetails(NewAuthorizationDetails([]string{credentialConfigurationId}))
 	if !preAuth {
@@ -280,14 +281,14 @@ func (ci *CredentialIssuer) ExchangeCode(code, clientId, redirectUri string) (*p
 		return nil, err
 	}
 	if session.ClientId != clientId || session.RedirectUri != redirectUri {
-		return nil, fmt.Errorf("authorization code was not issued for this client/redirect_uri")
+		return nil, protocol.NewErrorResponse(protocol.ErrorInvalidGrant, "authorization code was not issued for this client/redirect_uri")
 	}
 
 	authorizationDetails := NewAuthorizationDetails(ci.cfg.CredentialConfigurationIdsForScope(session.Scope))
 	if session.OfferId != "" {
 		offer, err := ci.offers.Take(session.OfferId)
 		if err != nil {
-			return nil, err
+			return nil, protocol.NewErrorResponse(protocol.ErrorInvalidGrant, "%v", err)
 		}
 		authorizationDetails = offer.AuthorizationDetails
 	}
@@ -305,20 +306,26 @@ func (ci *CredentialIssuer) ExchangeCode(code, clientId, redirectUri string) (*p
 // registered client when given, binding the session to it.
 func (ci *CredentialIssuer) ExchangePreAuthorizedCode(code, txCode, clientId string) (*protocol.TokenResponse, error) {
 	if _, ok := ci.clients[clientId]; clientId != "" && !ok {
-		return nil, fmt.Errorf("unknown client %q", clientId)
+		return nil, protocol.NewErrorResponse(protocol.ErrorInvalidClient, "unknown client %q", clientId)
 	}
 
 	offer, err := ci.offers.ByPreAuthorizedCode(code)
 	if err != nil {
-		return nil, err
+		return nil, protocol.NewErrorResponse(protocol.ErrorInvalidGrant, "%v", err)
+	}
+
+	// Check the transaction code: missing is a malformed request, wrong an
+	// invalid grant (OID4VCI §6.3)
+	if offer.TxCode != "" && txCode == "" {
+		return nil, protocol.NewErrorResponse(protocol.ErrorInvalidRequest, "invalid tx_code: required by this offer")
 	}
 	if offer.TxCode != "" && subtle.ConstantTimeCompare([]byte(txCode), []byte(offer.TxCode)) != 1 {
-		return nil, fmt.Errorf("invalid tx_code")
+		return nil, protocol.NewErrorResponse(protocol.ErrorInvalidGrant, "invalid tx_code")
 	}
 
 	// Redeem the offer and its code
 	if _, err := ci.offers.Take(offer.OfferId); err != nil {
-		return nil, err
+		return nil, protocol.NewErrorResponse(protocol.ErrorInvalidGrant, "%v", err)
 	}
 	vaultToken, err := vault.NewAuthorizationAccessor().UnwrapPreAuthorizedCode(code)
 	if err != nil {
@@ -371,7 +378,7 @@ func (ci *CredentialIssuer) IssueCredential(accessToken, credentialIdentifier, p
 		for _, name := range config.Claims {
 			value, ok := subjectClaims[name]
 			if !ok {
-				return "", fmt.Errorf("claim %q declared for %q not found for subject %q", name, configId, session.Subject)
+				return "", protocol.NewErrorResponse(protocol.ErrorCredentialRequestDenied, "claim %q declared for %q not found for subject %q", name, configId, session.Subject)
 			}
 			builder.WithDisclosableClaim(name, value)
 		}
@@ -386,7 +393,7 @@ func (ci *CredentialIssuer) IssueCredential(accessToken, credentialIdentifier, p
 		for _, name := range config.Claims {
 			value, ok := subjectClaims[name]
 			if !ok {
-				return "", fmt.Errorf("claim %q declared for %q not found for subject %q", name, configId, session.Subject)
+				return "", protocol.NewErrorResponse(protocol.ErrorCredentialRequestDenied, "claim %q declared for %q not found for subject %q", name, configId, session.Subject)
 			}
 			builder.WithClaim(name, value)
 		}
@@ -424,7 +431,7 @@ func (ci *CredentialIssuer) RefreshAccessToken(refreshToken, clientId string) (*
 		return nil, err
 	}
 	if session.ClientId != clientId {
-		return nil, fmt.Errorf("refresh token was not issued for this client")
+		return nil, protocol.NewErrorResponse(protocol.ErrorInvalidGrant, "refresh token was not issued for this client")
 	}
 
 	return ci.issueTokens(session.Subject, session.VaultToken, clientId, session.RedirectUri, session.Scope, session.AuthorizationDetails)
@@ -479,13 +486,24 @@ func (ci *CredentialIssuer) UserInfo(accessToken string) (map[string]any, error)
 }
 
 // ValidateAuthorizationRequest rejects an /authorize request up front —
-// before a login form is ever shown — when its response_type isn't
-// supported or its client_id/redirect_uri don't match a registered client,
-// so we never redirect to an uncontrolled URI.
+// before a login form is ever shown — when its client_id/redirect_uri
+// don't match a registered client (see ValidateRedirectUri) or its
+// response_type isn't supported.
 func (ci *CredentialIssuer) ValidateAuthorizationRequest(clientId, redirectUri, responseType string) error {
-	if responseType != "code" {
-		return fmt.Errorf("unsupported response_type %q", responseType)
+	if err := ci.ValidateRedirectUri(clientId, redirectUri); err != nil {
+		return err
 	}
+	if responseType != "code" {
+		return protocol.NewErrorResponse(protocol.ErrorUnsupportedResponseType, "unsupported response_type %q", responseType)
+	}
+	return nil
+}
+
+// ValidateRedirectUri rejects an /authorize request whose
+// client_id/redirect_uri don't match a registered client. Only once this
+// passes may errors be reported by redirecting to redirectUri (RFC 6749
+// §4.1.2.1), so we never redirect to an uncontrolled URI.
+func (ci *CredentialIssuer) ValidateRedirectUri(clientId, redirectUri string) error {
 	_, err := ci.assertClient(clientId, redirectUri)
 	return err
 }
@@ -501,25 +519,25 @@ func (ci *CredentialIssuer) ValidateAuthorizationRequest(clientId, redirectUri, 
 func (ci *CredentialIssuer) VerifyKeyProof(clientId, proofJwt string) (*jose.JSONWebKey, error) {
 	token, err := jwt.ParseSigned(proofJwt, []jose.SignatureAlgorithm{jose.ES256})
 	if err != nil {
-		return nil, fmt.Errorf("parse key proof: %w", err)
+		return nil, protocol.NewErrorResponse(protocol.ErrorInvalidProof, "parse key proof: %v", err)
 	}
 	if len(token.Headers) != 1 || token.Headers[0].JSONWebKey == nil {
-		return nil, fmt.Errorf("key proof: missing embedded jwk")
+		return nil, protocol.NewErrorResponse(protocol.ErrorInvalidProof, "key proof: missing embedded jwk")
 	}
 	if token.Headers[0].ExtraHeaders[jose.HeaderType] != protocol.KeyProofType {
-		return nil, fmt.Errorf("key proof: unexpected typ %q", token.Headers[0].ExtraHeaders[jose.HeaderType])
+		return nil, protocol.NewErrorResponse(protocol.ErrorInvalidProof, "key proof: unexpected typ %q", token.Headers[0].ExtraHeaders[jose.HeaderType])
 	}
 	holderKey := token.Headers[0].JSONWebKey
 
 	var claims protocol.KeyProofClaims
 	if err := token.Claims(holderKey.Key, &claims); err != nil {
-		return nil, fmt.Errorf("verify key proof: %w", err)
+		return nil, protocol.NewErrorResponse(protocol.ErrorInvalidProof, "verify key proof: %v", err)
 	}
 	if err := claims.Validate(jwt.Expected{Issuer: clientId, AnyAudience: jwt.Audience{ci.Issuer}, Time: time.Now()}); err != nil {
-		return nil, fmt.Errorf("verify key proof: %w", err)
+		return nil, protocol.NewErrorResponse(protocol.ErrorInvalidProof, "verify key proof: %v", err)
 	}
 	if clientId == "" && claims.Issuer != "" {
-		return nil, fmt.Errorf("verify key proof: iss must be omitted for an anonymous session")
+		return nil, protocol.NewErrorResponse(protocol.ErrorInvalidProof, "verify key proof: iss must be omitted for an anonymous session")
 	}
 	if err := ci.nonces.Consume(claims.Nonce); err != nil {
 		return nil, fmt.Errorf("verify key proof: %w", err)
@@ -555,10 +573,10 @@ func NewClient(id, redirectUri string) *Client {
 func (ci *CredentialIssuer) assertClient(clientId, redirectUri string) (*Client, error) {
 	client, ok := ci.clients[clientId]
 	if !ok {
-		return nil, fmt.Errorf("unknown client %q", clientId)
+		return nil, protocol.NewErrorResponse(protocol.ErrorInvalidClient, "unknown client %q", clientId)
 	}
 	if client.RedirectUri != redirectUri {
-		return nil, fmt.Errorf("redirect_uri does not match client %q's registration", clientId)
+		return nil, protocol.NewErrorResponse(protocol.ErrorInvalidRequest, "redirect_uri does not match client %q's registration", clientId)
 	}
 	return client, nil
 }
@@ -637,7 +655,7 @@ func (ci *CredentialIssuer) withPreAuthorizedCodeGrant(offer *OfferState, sessio
 
 	code, err := vault.NewAuthorizationAccessor().MintPreAuthorizedCode(session.VaultToken, accessor.MintPolicy(offer.TargetUser), offerTTL)
 	if vault.IsPermissionDenied(err) {
-		return fmt.Errorf("%w: %v", errOfferNotPermitted, err)
+		return protocol.NewErrorResponse(protocol.ErrorInsufficientScope, "not permitted to mint a pre-authorized code: %v", err)
 	}
 	if err != nil {
 		return err

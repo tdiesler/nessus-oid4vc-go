@@ -131,16 +131,23 @@ func NewAuthorizationResponse(code, state string) AuthorizationResponse {
 	}
 }
 
-// Err returns resp's error, with its description when present, or nil for
-// a successful response.
+// NewAuthorizationErrorResponse constructs an AuthorizationResponse
+// reporting errResp, echoing state (RFC 6749 §4.1.2.1).
+func NewAuthorizationErrorResponse(errResp *ErrorResponse, state string) AuthorizationResponse {
+	return AuthorizationResponse{
+		State:            state,
+		Error:            errResp.Code,
+		ErrorDescription: errResp.Description,
+	}
+}
+
+// Err returns resp's error as an *ErrorResponse, or nil for a successful
+// response.
 func (resp AuthorizationResponse) Err() error {
 	if resp.Error == "" {
 		return nil
 	}
-	if resp.ErrorDescription != "" {
-		return fmt.Errorf("%s: %s", resp.Error, resp.ErrorDescription)
-	}
-	return fmt.Errorf("%s", resp.Error)
+	return NewErrorResponse(resp.Error, "%s", resp.ErrorDescription)
 }
 
 // ToRedirectUrl renders resp as redirectUri with resp's parameters added
