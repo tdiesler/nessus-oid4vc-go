@@ -2,11 +2,13 @@ package holder
 
 import (
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
+	co "github.com/tdiesler/nessus-oid4vc-go/pkg/common"
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/protocol"
 )
 
@@ -538,6 +540,14 @@ func (w *Wallet) refreshSession(con *Connection) error {
 
 // Functions ---------------------------------------------------------------------------------------------------------
 
+// AddIssuer adds issuer to the holder's wallet state under its Alias,
+// writing its wallet.<alias>.json, and makes it the default issuer with
+// makeDefault, or when no default issuer is configured yet. It refuses an
+// alias already configured.
+func AddIssuer(issuer *Issuer, makeDefault bool) error {
+	return addIssuerToDir(filepath.Join(co.HomeDir(), ".config"), issuer, makeDefault)
+}
+
 // CredentialIssuerMetadata fetches issuerAlias's OID4VCI credential issuer
 // metadata document, falling back to the holder's default issuer. Unlike
 // Wallet's other operations, this is read-only and user-independent, so it
@@ -666,6 +676,37 @@ func firstCredentialIdentifier(authDetails []protocol.AuthorizationDetail) strin
 	return ""
 }
 
+// addIssuerToDir is AddIssuer against the wallet state in dir.
+func addIssuerToDir(dir string, issuer *Issuer, makeDefault bool) error {
+	if err := issuer.validate(); err != nil {
+		return err
+	}
+	if issuer.IssuerURL == "" {
+		return fmt.Errorf("issuer %q: an issuer URL is required", issuer.Alias)
+	}
+
+	state, err := LoadWalletStateFromDir(dir)
+	if err != nil {
+		return err
+	}
+	if _, ok := state.Issuers[issuer.Alias]; ok {
+		return fmt.Errorf("issuer %q is already configured", issuer.Alias)
+	}
+	state.Issuers[issuer.Alias] = issuer
+
+	// Make it the default, re-saving the previous default
+	previous := state.DefaultIssuer
+	if makeDefault || previous == "" {
+		state.DefaultIssuer = issuer.Alias
+		if previous != "" {
+			if err := state.SaveWalletStateToDir(previous, dir); err != nil {
+				return err
+			}
+		}
+	}
+	return state.SaveWalletStateToDir(issuer.Alias, dir)
+}
+
 // resolveIssuer looks up alias in state's configured issuers, falling back
 // to state's default issuer when alias is empty.
 func resolveIssuer(state *WalletState, alias string) (*Issuer, error) {
@@ -673,11 +714,11 @@ func resolveIssuer(state *WalletState, alias string) (*Issuer, error) {
 		alias = state.DefaultIssuer
 	}
 	if alias == "" {
-		return nil, fmt.Errorf("no issuer specified and no default issuer configured")
+		return nil, fmt.Errorf("no issuer specified and no default issuer configured (see oid4vc issuer add)")
 	}
 	issuer, ok := state.Issuers[alias]
 	if !ok {
-		return nil, fmt.Errorf("no issuer %q configured", alias)
+		return nil, fmt.Errorf("no issuer %q configured (see oid4vc issuer add)", alias)
 	}
 	return issuer, nil
 }

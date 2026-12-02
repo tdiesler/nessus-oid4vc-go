@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 	co "github.com/tdiesler/nessus-oid4vc-go/pkg/common"
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/holder"
+	"github.com/tdiesler/nessus-oid4vc-go/pkg/oid4vci"
 )
 
 // ReplOpts ================================================================================================================
@@ -35,7 +36,8 @@ func NewReplOpts() *ReplOpts {
 // .config/history.txt, excluding "exit"/"quit"/"history" lines and
 // consecutive duplicates of the previous line. "history" lists it as a
 // 1-based numbered list, and "!N" re-runs its Nth entry, both the way sh's
-// builtins do.
+// builtins do. The REPL uses an OID4VCI Server already running at the
+// configured address, or runs one itself until it exits.
 func (o *ReplOpts) Run() error {
 	fmt.Println(rootShort)
 	if alias, username, err := holder.CurrentState(o.Issuer); err == nil {
@@ -43,6 +45,9 @@ func (o *ReplOpts) Run() error {
 	} else {
 		fmt.Println(err)
 	}
+
+	stopServer := o.ensureServer()
+	defer stopServer()
 
 	historyFile := filepath.Join(co.HomeDir(), ".config", "history.txt")
 	history := loadReplHistory(historyFile)
@@ -100,14 +105,44 @@ func NewReplCmd() *cobra.Command {
 	return cmd
 }
 
+// Private -------------------------------------------------------------------------------------------------------------
+
+// ensureServer uses an OID4VCI Server already answering at the configured
+// address, or starts one in this process, returning the function that
+// stops it again — a no-op for one already running. A server that fails
+// to start is reported without stopping the REPL: flows against other
+// issuers don't need it.
+func (o *ReplOpts) ensureServer() func() {
+	cfg, err := co.GetAppConfig()
+	if err != nil {
+		fmt.Println(err)
+		return func() {}
+	}
+	if serverAnswers(cfg.Oid4vciAddr) {
+		co.InfoF("Using OID4VCI Server on %s", cfg.Oid4vciAddr)
+		return func() {}
+	}
+
+	ci, err := oid4vci.NewCredentialIssuerFromConfig()
+	if err == nil {
+		err = ci.Start()
+	}
+	if err != nil {
+		co.WarnF("Cannot start OID4VCI Server: %v", err)
+		return func() {}
+	}
+	co.InfoF("Started OID4VCI Server on %s", ci.BaseURL)
+	return func() { _ = ci.Shutdown() }
+}
+
 // Functions ---------------------------------------------------------------------------------------------------------
 
 // newReplCommandTree builds a fresh oid4vc command tree with repl and
-// run-server removed — neither sensible from within an already-running
-// REPL.
+// server removed — the REPL runs its own OID4VCI Server, or uses one
+// already running (see ReplOpts.Run).
 func newReplCommandTree() *cobra.Command {
 	cmd := NewRootCmd()
-	for _, name := range []string{"repl", "run-server"} {
+	for _, name := range []string{"repl", "server"} {
 		if sub, _, err := cmd.Find([]string{name}); err == nil {
 			cmd.RemoveCommand(sub)
 		}

@@ -59,6 +59,17 @@ current as new conventions get established.
   (OIDC/userpass → Identity entities), the claims source (KV v2 or
   Identity entity metadata, per credential configuration's claims mapper),
   and the signer (Transit) — the issuer service never holds a private key.
+- The holder's wallet issuer configuration (`.config/wallet.<alias>.json`)
+  is created by the setup scripts through `oid4vc issuer add`, from
+  connection details each script owns — `scripts/vault-setup` reads them
+  from the server config (`config/oid4vc-config.yml`, the authority),
+  `scripts/keycloak-setup` declares them at its top. The CLI doesn't create
+  wallet configuration itself.
+- The vault issuer's sessions live in its process' memory, so one-shot CLI
+  invocations never start one implicitly: it runs in the foreground
+  (`oid4vc server run`, e.g. as a pod's process), in the background
+  (`oid4vc server start`/`stop`, e.g. for scripts), or inside the REPL,
+  which uses an already running one where it finds it.
 - Vault's ACLs make the issuer service's authorization decisions (e.g. who
   may create which credential offers), evaluated against the caller's own
   Vault token — the service doesn't grant such permissions itself.

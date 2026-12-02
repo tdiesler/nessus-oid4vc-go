@@ -6,6 +6,19 @@ readonly ROLE_ISSUER="issuer"
 readonly ROLE_HOLDER="holder"
 readonly ROLE_VERIFIER="verifier"
 
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+
+# Issuer service connection details, as this project's server config
+# (config/oid4vc-config.yml) defines them: the vault issuer's URL, and the
+# OAuth client and redirect URI the holder logs in with. Registered with
+# Vault's own OIDC provider below, and with the holder's wallet at the end.
+command -v yq >/dev/null || { echo "vault-setup requires yq (https://github.com/mikefarah/yq)" >&2; exit 1; }
+CONFIG_FILE="${PROJECT_DIR}/config/oid4vc-config.yml"
+ISSUER_URL="$(yq -e '.Oid4vci.Addr' "${CONFIG_FILE}")"
+OAUTH_CLIENT_ID="$(yq -e '.Vault.OidcClient' "${CONFIG_FILE}")"
+OAUTH_REDIRECT_URI="$(yq -e '.Vault.RedirectURI' "${CONFIG_FILE}")"
+
 EXTERNAL_IP="${EXTERNAL_IP:-localhost}"
 export VAULT_ADDR="http://${EXTERNAL_IP}:30820"
 
@@ -36,8 +49,8 @@ done
 echo "Resetting OIDC provider 'oid4vc' ..."
 vault delete identity/oidc/provider/oid4vc >/dev/null 2>&1 || true
 
-echo "Resetting OIDC client 'oid4vc-client' ..."
-vault delete identity/oidc/client/oid4vc-client >/dev/null 2>&1 || true
+echo "Resetting OIDC client '${OAUTH_CLIENT_ID}' ..."
+vault delete "identity/oidc/client/${OAUTH_CLIENT_ID}" >/dev/null 2>&1 || true
 
 echo "Resetting OIDC key 'oid4vci' ..."
 vault delete identity/oidc/key/oid4vci >/dev/null 2>&1 || true
@@ -134,18 +147,18 @@ EOF
 echo "Creating OIDC signing key 'oid4vci' ..."
 vault write identity/oidc/key/oid4vci allowed_client_ids="*" algorithm=RS256 >/dev/null
 
-echo "Registering OIDC client 'oid4vc-client' ..."
-vault write identity/oidc/client/oid4vc-client \
-  redirect_uris="http://localhost:8400/callback" \
+echo "Registering OIDC client '${OAUTH_CLIENT_ID}' ..."
+vault write "identity/oidc/client/${OAUTH_CLIENT_ID}" \
+  redirect_uris="${OAUTH_REDIRECT_URI}" \
   assignments="allow_all" \
   key="oid4vci" \
   id_token_ttl=1h \
   access_token_ttl=1h >/dev/null
 
 # `vault write` on this endpoint returns no data — read it back separately.
-OIDC_CLIENT="$(vault read -format=json identity/oidc/client/oid4vc-client)"
-OIDC_CLIENT_ID="$(echo "${OIDC_CLIENT}" | jq -r '.data.client_id')"
-OIDC_CLIENT_SECRET="$(echo "${OIDC_CLIENT}" | jq -r '.data.client_secret')"
+# OAUTH_CLIENT="$(vault read -format=json "identity/oidc/client/${OAUTH_CLIENT_ID}")"
+# CLIENT_ID="$(echo "${OAUTH_CLIENT}" | jq -r '.data.client_id')"
+# CLIENT_SECRET="$(echo "${OAUTH_CLIENT}" | jq -r '.data.client_secret')"
 
 echo "Creating OIDC provider 'oid4vc' ..."
 vault write identity/oidc/provider/oid4vc \
@@ -243,66 +256,33 @@ create_user "${ROLE_HOLDER}" "alice" "Alice" "Wonderland" "alice@email.com"
 #
 create_user "${ROLE_ISSUER}" "max" "Max" "Mustermann" "max@email.com"
 
-# Demonstrate: Alice drives a standard OAuth 2.0 Authorization Code flow
-# against Vault's own OIDC provider, and ends up viewing her own claims via
-# the resulting OAuth tokens — not via a raw Vault API call.
-#
-echo
-echo "Logging in as 'Alice' ..."
-ALICE_TOKEN="$(vault login -method=userpass -token-only username=alice password=password)"
+# ----------------------------------------------------------------------------------------------------------------------
 
-echo "Alice starts the OAuth Authorization Code flow at Vault's OIDC provider ..."
-AUTHORIZE_RESPONSE="$(curl -s -H "X-Vault-Token: ${ALICE_TOKEN}" \
-  "${VAULT_ADDR}/v1/identity/oidc/provider/oid4vc/authorize?client_id=${OIDC_CLIENT_ID}&response_type=code&scope=openid&redirect_uri=http://localhost:8400/callback")"
+# Runs this project's CLI in this script's process, against this project's
+# holder state.
+export NESSUS_OID4VC_HOME="${PROJECT_DIR}"
+oid4vc() {
+  "${PROJECT_DIR}/bin/oid4vc" "$@"
+}
 
-AUTH_CODE="$(echo "${AUTHORIZE_RESPONSE}" | jq -r '.code // empty')"
-if [ -z "${AUTH_CODE}" ]; then
-  echo "Did not get an authorization code. Full response:"
-  echo "${AUTHORIZE_RESPONSE}"
-  exit 1
-fi
-echo "Authorization code: ${AUTH_CODE}"
+# The holder steps below talk to the vault issuer, whose sessions live in
+# its process' memory — so run one issuer for all of them, in the
+# background until server stop (or this script's exit).
+oid4vc server start
 
-echo "Exchanging the code for tokens at Vault's OIDC token endpoint ..."
-TOKEN_RESPONSE="$(curl -s -u "${OIDC_CLIENT_ID}:${OIDC_CLIENT_SECRET}" \
-  --data-urlencode grant_type=authorization_code \
-  --data-urlencode "code=${AUTH_CODE}" \
-  --data-urlencode "redirect_uri=http://localhost:8400/callback" \
-  "${VAULT_ADDR}/v1/identity/oidc/provider/oid4vc/token")"
+echo "Registering issuer 'vault' with the holder wallet ..."
+rm -f "${PROJECT_DIR}/.config/wallet.vault.json"
+oid4vc issuer add --type vault --url "${ISSUER_URL}" \
+  --client "${OAUTH_CLIENT_ID}" --redirect-uri "${OAUTH_REDIRECT_URI}" --user alice --default
 
-ID_TOKEN="$(echo "${TOKEN_RESPONSE}" | jq -r '.id_token')"
-OAUTH_ACCESS_TOKEN="$(echo "${TOKEN_RESPONSE}" | jq -r '.access_token')"
+oid4vc key create --issuer vault --user alice
 
-echo "Alice's ID token claims, delivered via OAuth:"
-decode_jwt_payload "${ID_TOKEN}" | jq '{sub}'
+oid4vc login --issuer vault --user alice --password password --scope "natural_person"
 
-echo "Same claims again via the OIDC userinfo endpoint, using the OAuth access token:"
-curl -s -H "Authorization: Bearer ${OAUTH_ACCESS_TOKEN}" \
-  "${VAULT_ADDR}/v1/identity/oidc/provider/oid4vc/userinfo" | jq '{sub}'
+oid4vc vc get --issuer vault --user alice --credential-identifier "natural_person_jwt_0000"
+oid4vc vc get --issuer vault --user alice --credential-identifier "natural_person_sd_0000"
 
-# Demonstrate: Max, who holds no access to Alice's claims themself, mints a
-# pre-authorized code for her via the preauth-code role; whoever redeems it
-# gets a real, single-use Vault token scoped to exactly her natural_person
-# claims — no entity binding, no privileged credential needed on max's
-# part beyond the right to invoke this one role.
-#
-echo
-echo "Logging in as 'max' ..."
-MAX_TOKEN="$(vault login -method=userpass -token-only username=max password=password)"
-
-echo "Max mints a wrapped, single-use pre-authorized code scoped to Alice's claims ..."
-PREAUTH_CODE="$(VAULT_TOKEN="${MAX_TOKEN}" vault write -wrap-ttl=5m -format=json \
-  auth/token/create/preauth-code policies=kv-mapper-alice-natural_person ttl=1h renewable=false \
-  | jq -r '.wrap_info.token')"
-echo "Pre-authorized code: ${PREAUTH_CODE}"
-
-echo
-echo "Redeeming the code (this is what the issuer service's /token endpoint will do) ..."
-REDEEMED_TOKEN="$(vault unwrap -format=json "${PREAUTH_CODE}" | jq -r '.auth.client_token')"
-echo "Redeemed token's policies: $(vault token lookup -format=json "${REDEEMED_TOKEN}" | jq -c '.data.policies')"
-
-echo "Fetching Alice's claims using the redeemed token, to prove delegated minting works end-to-end ..."
-VAULT_TOKEN="${REDEEMED_TOKEN}" vault kv get -mount=secret subjects/alice/natural_person
+oid4vc server stop
 
 echo
 echo "Vault setup complete"

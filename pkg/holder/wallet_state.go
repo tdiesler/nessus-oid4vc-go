@@ -74,6 +74,9 @@ func LoadWalletStateFromDir(dir string) (*WalletState, error) {
 		if err := issuer.validate(); err != nil {
 			return nil, fmt.Errorf("parse %s: %w", path, err)
 		}
+		if issuer.Users == nil {
+			issuer.Users = map[string]*Connection{}
+		}
 		alias := aliasFromWalletFile(path)
 		merged.Issuers[alias] = &issuer
 		if issuer.Default {

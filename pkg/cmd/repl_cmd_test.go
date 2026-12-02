@@ -12,15 +12,15 @@ import (
 
 // TestCobraCompletions confirms the REPL's tab-completer (driven by
 // cobraCompletions, see repl_cmd.go) mirrors newReplCommandTree's command
-// names and flag names: top-level commands are present, repl and
-// run-server are excluded, a subcommand group's (show's) own children are
+// names and flag names: top-level commands are present, repl and server
+// are excluded, a subcommand group's (show's) own children are
 // offered too, and a command's own flags are offered once typing "--".
 func TestCobraCompletions(t *testing.T) {
 	topLevel := cobraCompletions([]string{""})
 	require.Contains(t, topLevel, "key")
 	require.Contains(t, topLevel, "show")
 	require.NotContains(t, topLevel, "repl")
-	require.NotContains(t, topLevel, "run-server")
+	require.NotContains(t, topLevel, "server")
 
 	show := cobraCompletions([]string{"show", ""})
 	require.Contains(t, show, "credential-issuer-metadata")

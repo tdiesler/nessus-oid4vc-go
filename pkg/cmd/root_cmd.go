@@ -18,7 +18,7 @@ type RootOpts struct {
 }
 
 // NewRootCmd builds the oid4vc command tree: wallet operations against an
-// issuer, plus run-server to run the oid4vci CredentialIssuer itself.
+// issuer, plus server to run the oid4vci CredentialIssuer itself.
 // With no subcommand it enters the interactive REPL (see NewReplCmd).
 func NewRootCmd() *cobra.Command {
 	cmd := &cobra.Command{
@@ -28,13 +28,22 @@ func NewRootCmd() *cobra.Command {
 			return NewReplOpts().Run()
 		},
 		CompletionOptions: cobra.CompletionOptions{DisableDefaultCmd: true},
+
+		// Arguments parsed: show usage only for errors before this point
+		PersistentPreRun: func(cmd *cobra.Command, args []string) {
+			cmd.SilenceUsage = true
+		},
+
+		// The caller reports errors, once
+		SilenceErrors: true,
 	}
 	cmd.AddCommand(
 		NewLoginCmd(),
 		NewLogoutCmd(),
+		NewIssuerCmd(),
 		NewKeyCmd(),
 		NewOfferCmd(),
-		NewRunServerCmd(),
+		NewServerCmd(),
 		NewShowCmd(),
 		NewSwitchCmd(),
 		NewVcCmd(),

@@ -1,4 +1,10 @@
 #!/bin/bash
 
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-exec go run "$SCRIPT_DIR/../pkg/cmd/oid4vc" "$@"
+# Runs this project's oid4vc CLI via go run, from any working directory,
+# telling it which process invoked it — server start ties the background
+# server to that caller, which under go run isn't the CLI's own parent
+# process.
+
+PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+NESSUS_OID4VC_CALLER_PID="${NESSUS_OID4VC_CALLER_PID:-$PPID}" \
+  exec go -C "${PROJECT_DIR}" run ./pkg/cmd/oid4vc "$@"

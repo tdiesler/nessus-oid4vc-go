@@ -3,20 +3,24 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-OID4VC="${SCRIPT_DIR}/../../nessus-oid4vc/bin/oid4vc"
-source "${SCRIPT_DIR}/keycloak-functions"
+PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
+# Realm connection details: this script sets up the realm and its OAuth
+# client with them, and registers the realm as an issuer with the holder's
+# wallet at the end.
 VERBOSE=false
-OID4VC_VERBOSE=""
 REALM="oid4vci"
 EXTERNAL_IP="${EXTERNAL_IP:-localhost}"
+
+OAUTH_CLIENT_ID="oid4vci-client"
 OAUTH_REDIRECT_URI="http://localhost:18888/callback"
 for arg in "$@"; do
   case "${arg}" in
-    --verbose) VERBOSE=true; OID4VC_VERBOSE="--verbose" ;;
+    --verbose) VERBOSE=true ;;
     *) REALM="${arg}" ;;
   esac
 done
+ISSUER_URL="http://${EXTERNAL_IP}:30800/realms/${REALM}"
 
 # Keycloak Admin Login (kcadm)
 #
@@ -130,10 +134,10 @@ create_vc_scope "oid4vc_boarding_pass_sd"   "dc+sd-jwt"    "BoardingPassCredenti
 
 # Create OID4VCI Client
 #
-echo "Creating client 'oid4vci-client' ..."
+echo "Creating client '${OAUTH_CLIENT_ID}' ..."
 RESULT=$(kcadm create clients -o -r "${REALM}" \
   -s name="OID4VCI Client" \
-  -s clientId="oid4vci-client" \
+  -s clientId="${OAUTH_CLIENT_ID}" \
   -s publicClient="true" \
   -s directAccessGrantsEnabled="true" \
   -s redirectUris="[
@@ -226,28 +230,28 @@ for scope in oid4vc_boarding_pass_sd oid4vc_boarding_pass_jwt; do
     -s "credentialScopeName=${scope}"
 done
 
-# Configure holder defaults
+# Holder wallet: register the realm as issuer 'keycloak' with this
+# project's CLI, replacing any previous registration (and with it the
+# holder's keys and credentials for this issuer), then create alice's
+# holder key and fetch her natural person credentials to verify the setup.
 #
-rm -f .config/wallet.json
-${OID4VC} ${OID4VC_VERBOSE} config --server "http://${EXTERNAL_IP}:30800" --realm "${REALM}" --client "oid4vci-client"
+# Runs this project's CLI in this script's process, against this project's
+# holder state.
+export NESSUS_OID4VC_HOME="${PROJECT_DIR}"
+oid4vc() {
+  "${PROJECT_DIR}/bin/oid4vc" "$@"
+}
 
-# Holder Key
-#
-${OID4VC} ${OID4VC_VERBOSE} key create --user "alice" --algo "ES256"
+echo "Registering issuer 'keycloak' with the holder wallet ..."
+rm -f "${PROJECT_DIR}/.config/wallet.keycloak.json"
+oid4vc issuer add --type keycloak --url "${ISSUER_URL}" \
+  --client "${OAUTH_CLIENT_ID}" --redirect-uri "${OAUTH_REDIRECT_URI}" --user alice
 
-# Holder Login & Credential
-#
+oid4vc key create --issuer keycloak --user alice
+
 for scope in "oid4vc_natural_person_jwt" "oid4vc_natural_person_sd"; do
-  ${OID4VC} ${OID4VC_VERBOSE} login --realm "${REALM}" --client "oid4vci-client" --user "alice" --password "password" --scope "${scope}"
-  vc_jwt=$(${OID4VC} ${OID4VC_VERBOSE} vc get --credential-identifier "${scope}_0000")
-  echo "Credential: ${vc_jwt}"
-  decode_vc "${vc_jwt}"
+  oid4vc login --issuer keycloak --user alice --password password --scope "${scope}"
+  oid4vc vc get --issuer keycloak --user alice --credential-identifier "${scope}_0000"
 done
 
-# Transform the Java CLI's wallet.json into the Go holder CLI's
-# Issuer-shaped wallet.keycloak.json
-#
-echo "Transforming wallet.json to wallet.keycloak.json ..."
-transform_wallet_to_issuer_shape .config/wallet.json .config/wallet.keycloak.json "${OAUTH_REDIRECT_URI}"
-
-echo "Realm setup complete"
+echo "Keycloak setup complete"
