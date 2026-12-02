@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"strconv"
 	"strings"
 
 	co "github.com/tdiesler/nessus-oid4vc-go/pkg/common"
@@ -22,14 +21,12 @@ import (
 // authorization_code grant. With txCode set, the issuer also generates a
 // tx_code for the offer.
 func createCredentialOffer(createOfferEndpoint, accessToken, credentialConfigurationId, targetUser string, preAuth, txCode bool, responseType string) (*protocol.CredentialOfferURI, error) {
-	req := co.NewHttpGetRequest(createOfferEndpoint).
-		WithParam("credential_configuration_id", credentialConfigurationId).
-		WithParam("target_user", targetUser).
-		WithParam("pre_authorized", strconv.FormatBool(preAuth)).
-		WithParam("type", responseType)
-	if txCode {
-		req.WithParam("tx_code", "true")
-	}
+	offerRequest := protocol.NewCreateCredentialOfferRequest(credentialConfigurationId, targetUser).
+		WithPreAuthorized(preAuth).
+		WithTxCode(txCode).
+		WithType(responseType)
+	req := co.NewHttpGetRequest(createOfferEndpoint)
+	req.Params = offerRequest.ToValues()
 	req.WithBearerAuth(accessToken)
 
 	body, err := req.FetchBytes(http.DefaultClient)

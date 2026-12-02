@@ -5,9 +5,9 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"slices"
 	"time"
 
+	"github.com/go-jose/go-jose/v4/jwt"
 	co "github.com/tdiesler/nessus-oid4vc-go/pkg/common"
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/protocol"
 )
@@ -60,27 +60,17 @@ func endSession(endSessionEndpoint, clientId string, token *Token) error {
 // revokeToken revokes token at revocationEndpoint (RFC 7009), identifying
 // itself as clientId — a public client, so no client secret.
 func revokeToken(revocationEndpoint, clientId, token string) error {
-	form := url.Values{}
-	form.Set("token", token)
-	form.Set("client_id", clientId)
-
-	resp, err := http.PostForm(revocationEndpoint, form)
-	if err != nil {
+	if err := protocol.NewRevocationRequest(revocationEndpoint, clientId, token).Send(http.DefaultClient); err != nil {
 		return fmt.Errorf("revoke token: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("revoke token: %s: %s", resp.Status, body)
 	}
 	return nil
 }
 
 // verifyIdToken validates idToken per OIDC Core §3.1.3.7 — its signature
 // against metadata's JWKS, its iss against metadata's issuer, its aud
-// against clientId, and its expiry — and returns its claims.
-func verifyIdToken(metadata *protocol.AuthorizationServerMetadata, clientId, idToken string) (map[string]any, error) {
+// against clientId, and its expiry, which it must carry — and returns its
+// claims.
+func verifyIdToken(metadata *protocol.AuthorizationServerMetadata, clientId, idToken string) (*protocol.IdTokenClaims, error) {
 	if idToken == "" {
 		return nil, fmt.Errorf("token response carries no id_token")
 	}
@@ -89,32 +79,18 @@ func verifyIdToken(metadata *protocol.AuthorizationServerMetadata, clientId, idT
 	if err != nil {
 		return nil, err
 	}
-	claims, err := co.VerifyJWT(idToken, jwks)
-	if err != nil {
+	var claims protocol.IdTokenClaims
+	if err := co.VerifyJWT(idToken, jwks, &claims); err != nil {
 		return nil, fmt.Errorf("id_token: %w", err)
 	}
 
 	// Validate iss, aud, and exp
-	if iss, _ := claims["iss"].(string); iss != metadata.Issuer {
-		return nil, fmt.Errorf("id_token: iss %q is not issuer %q", iss, metadata.Issuer)
+	if claims.Expiry == nil {
+		return nil, fmt.Errorf("id_token: no exp")
 	}
-	var audience []string
-	switch aud := claims["aud"].(type) {
-	case string:
-		audience = []string{aud}
-	case []any:
-		for _, a := range aud {
-			if s, ok := a.(string); ok {
-				audience = append(audience, s)
-			}
-		}
+	expected := jwt.Expected{Issuer: metadata.Issuer, AnyAudience: jwt.Audience{clientId}, Time: time.Now()}
+	if err := claims.Validate(expected); err != nil {
+		return nil, fmt.Errorf("id_token: %w", err)
 	}
-	if !slices.Contains(audience, clientId) {
-		return nil, fmt.Errorf("id_token: aud %v does not include client %q", audience, clientId)
-	}
-	exp, _ := claims["exp"].(float64)
-	if time.Now().After(time.Unix(int64(exp), 0)) {
-		return nil, fmt.Errorf("id_token: expired")
-	}
-	return claims, nil
+	return &claims, nil
 }

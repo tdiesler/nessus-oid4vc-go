@@ -54,6 +54,7 @@ func (a *TokenAccessor) ExchangeAuthorizationCode(clientName, code, redirectUri 
 	}
 
 	// Redeem the code.
-	req := protocol.NewTokenRequest(metadata.TokenEndpoint, code, redirectUri, clientId, clientSecret)
+	req := protocol.NewAuthorizationCodeTokenRequest(metadata.TokenEndpoint, clientId, code, redirectUri).
+		WithClientSecret(clientSecret)
 	return req.Send(a.httpClient)
 }

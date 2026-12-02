@@ -1,5 +1,15 @@
 package protocol
 
+import (
+	"time"
+
+	"github.com/go-jose/go-jose/v4/jwt"
+)
+
+// KeyProofType is the JOSE typ header of an OID4VCI key proof JWT
+// (OID4VCI §8.2.1.1).
+const KeyProofType = "openid4vci-proof+jwt"
+
 // CredentialRequest ===================================================================================================
 
 // CredentialRequest is an OID4VCI Credential Request (OID4VCI §8.2): the
@@ -64,4 +74,28 @@ type IssuedCredential struct {
 // NewIssuedCredential constructs an IssuedCredential carrying credential.
 func NewIssuedCredential(credential string) IssuedCredential {
 	return IssuedCredential{Credential: credential}
+}
+
+// KeyProofClaims ======================================================================================================
+
+// KeyProofClaims is the claim set of an OID4VCI key proof JWT (OID4VCI
+// §8.2.1.1): iss is the client_id — omitted for an anonymous
+// pre-authorized_code session (OID4VCI Appendix F.1) — aud the credential
+// issuer, iat its issuance time, and nonce the c_nonce it binds to.
+type KeyProofClaims struct {
+	jwt.Claims
+	Nonce string `json:"nonce,omitempty"`
+}
+
+// NewKeyProofClaims constructs KeyProofClaims issued now by clientId (empty
+// for an anonymous session), audienced to credentialIssuer, binding nonce.
+func NewKeyProofClaims(clientId, credentialIssuer, nonce string) KeyProofClaims {
+	return KeyProofClaims{
+		Claims: jwt.Claims{
+			Issuer:   clientId,
+			Audience: jwt.Audience{credentialIssuer},
+			IssuedAt: jwt.NewNumericDate(time.Now()),
+		},
+		Nonce: nonce,
+	}
 }

@@ -7,8 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strconv"
-	"strings"
 
 	"github.com/go-jose/go-jose/v4"
 	co "github.com/tdiesler/nessus-oid4vc-go/pkg/common"
@@ -82,15 +80,14 @@ func (c *OAuthClient) WithScope(scope string) *OAuthClient {
 // user-agent submitting a rendered login form would, and returns the
 // resulting authorization code from the redirect callback.
 func (c *OAuthClient) Authorize(username, password string) (string, error) {
-	form := url.Values{
-		"client_id":    {c.clientId},
-		"redirect_uri": {c.redirectUri},
-		"scope":        {c.scope},
-		"issuer_state": {c.issuerState},
-		"username":     {username},
-		"password":     {password},
-	}
-	resp, err := c.httpClient.PostForm(c.baseUrl+"/authorize", form)
+	authRequest := protocol.NewAuthorizationRequest(c.baseUrl+"/authorize", c.clientId).
+		WithRedirectUri(c.redirectUri).
+		WithScope(c.scope).
+		WithIssuerState(c.issuerState)
+	form := authRequest.ToValues()
+	form.Set("username", username)
+	form.Set("password", password)
+	resp, err := c.httpClient.PostForm(authRequest.Endpoint, form)
 	if err != nil {
 		return "", fmt.Errorf("authorize: %w", err)
 	}
@@ -104,11 +101,14 @@ func (c *OAuthClient) Authorize(username, password string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("authorize: parse callback redirect: %w", err)
 	}
-	code := callback.Query().Get("code")
-	if code == "" {
+	authResponse := protocol.ParseAuthorizationResponse(callback.Query())
+	if err := authResponse.Err(); err != nil {
+		return "", fmt.Errorf("authorize: %w", err)
+	}
+	if authResponse.Code == "" {
 		return "", fmt.Errorf("authorize: no code in callback redirect")
 	}
-	return code, nil
+	return authResponse.Code, nil
 }
 
 // CreateCredentialOffer asks the issuer's create-credential-offer endpoint,
@@ -117,11 +117,11 @@ func (c *OAuthClient) Authorize(username, password string) (string, error) {
 // requiring a transaction code with txCode — or an authorization_code
 // grant offer otherwise.
 func (c *OAuthClient) CreateCredentialOffer(accessToken, credentialConfigurationId, targetUser string, preAuth, txCode bool) (*protocol.CredentialOfferURI, error) {
-	req := co.NewHttpGetRequest(c.baseUrl+"/protocol/oid4vc/create-credential-offer").
-		WithParam("credential_configuration_id", credentialConfigurationId).
-		WithParam("target_user", targetUser).
-		WithParam("pre_authorized", strconv.FormatBool(preAuth)).
-		WithParam("tx_code", strconv.FormatBool(txCode))
+	offerRequest := protocol.NewCreateCredentialOfferRequest(credentialConfigurationId, targetUser).
+		WithPreAuthorized(preAuth).
+		WithTxCode(txCode)
+	req := co.NewHttpGetRequest(c.baseUrl + "/protocol/oid4vc/create-credential-offer")
+	req.Params = offerRequest.ToValues()
 	req.WithBearerAuth(accessToken)
 
 	offer, err := req.Fetch[protocol.CredentialOfferURI](c.httpClient)
@@ -133,36 +133,11 @@ func (c *OAuthClient) CreateCredentialOffer(accessToken, credentialConfiguration
 
 // ExchangeCode redeems code at /token, identifying itself as c.clientId.
 func (c *OAuthClient) ExchangeCode(code string) (*protocol.TokenResponse, error) {
-	form := url.Values{
-		"grant_type":   {"authorization_code"},
-		"client_id":    {c.clientId},
-		"code":         {code},
-		"redirect_uri": {c.redirectUri},
-	}
-	req, err := http.NewRequest(http.MethodPost, c.baseUrl+"/token", strings.NewReader(form.Encode()))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-
-	resp, err := c.httpClient.Do(req)
+	token, err := protocol.NewAuthorizationCodeTokenRequest(c.baseUrl+"/token", c.clientId, code, c.redirectUri).Send(c.httpClient)
 	if err != nil {
 		return nil, fmt.Errorf("exchange code: %w", err)
 	}
-	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("exchange code: read response: %w", err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("exchange code: %s: %s", resp.Status, body)
-	}
-
-	var token protocol.TokenResponse
-	if err := json.Unmarshal(body, &token); err != nil {
-		return nil, fmt.Errorf("exchange code: decode response: %w", err)
-	}
-	return &token, nil
+	return token, nil
 }
 
 // ExchangePreAuthorizedCode redeems a credential offer's pre-authorized
@@ -170,23 +145,13 @@ func (c *OAuthClient) ExchangeCode(code string) (*protocol.TokenResponse, error)
 // itself as c.clientId — or anonymously, without client_id, when that's
 // empty.
 func (c *OAuthClient) ExchangePreAuthorizedCode(code, txCode string) (*protocol.TokenResponse, error) {
-	form := url.Values{
-		"grant_type":          {protocol.GrantTypePreAuthorizedCode},
-		"pre-authorized_code": {code},
-	}
-	if txCode != "" {
-		form.Set("tx_code", txCode)
-	}
-	if c.clientId != "" {
-		form.Set("client_id", c.clientId)
-	}
-
-	req := co.HttpPostRequest{Endpoint: c.baseUrl + "/token"}
-	token, err := req.Post[protocol.TokenResponse](c.httpClient, form)
+	token, err := protocol.NewPreAuthorizedCodeTokenRequest(c.baseUrl+"/token", c.clientId, code).
+		WithTxCode(txCode).
+		Send(c.httpClient)
 	if err != nil {
 		return nil, fmt.Errorf("exchange pre-authorized code: %w", err)
 	}
-	return &token, nil
+	return token, nil
 }
 
 // FetchCredential requests a credential from /credential, naming it by
@@ -281,35 +246,11 @@ func (c *OAuthClient) FetchNonce() (string, error) {
 // RefreshToken redeems refreshToken at /token for a new TokenResponse,
 // identifying itself as c.clientId.
 func (c *OAuthClient) RefreshToken(refreshToken string) (*protocol.TokenResponse, error) {
-	form := url.Values{
-		"grant_type":    {"refresh_token"},
-		"client_id":     {c.clientId},
-		"refresh_token": {refreshToken},
-	}
-	req, err := http.NewRequest(http.MethodPost, c.baseUrl+"/token", strings.NewReader(form.Encode()))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-
-	resp, err := c.httpClient.Do(req)
+	token, err := protocol.NewRefreshTokenRequest(c.baseUrl+"/token", c.clientId, refreshToken).Send(c.httpClient)
 	if err != nil {
 		return nil, fmt.Errorf("refresh token: %w", err)
 	}
-	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("refresh token: read response: %w", err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("refresh token: %s: %s", resp.Status, body)
-	}
-
-	var token protocol.TokenResponse
-	if err := json.Unmarshal(body, &token); err != nil {
-		return nil, fmt.Errorf("refresh token: decode response: %w", err)
-	}
-	return &token, nil
+	return token, nil
 }
 
 // UserInfo fetches claims for accessToken from /userinfo.

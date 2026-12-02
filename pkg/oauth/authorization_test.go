@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	co "github.com/tdiesler/nessus-oid4vc-go/pkg/common"
+	"github.com/tdiesler/nessus-oid4vc-go/pkg/protocol"
 )
 
 // TestCodeFlowAuthorization drives Vault's own OIDC provider login page as
@@ -37,14 +38,14 @@ func TestCodeFlowAuthorization(t *testing.T) {
 	require.NoError(t, err)
 	jwks, err := co.FetchJWKS(http.DefaultClient, metadata.JwksUri)
 	require.NoError(t, err)
-	claims, err := co.VerifyJWT(token.IdToken, jwks)
-	require.NoError(t, err)
-	require.NotEmpty(t, claims["sub"])
+	var claims protocol.IdTokenClaims
+	require.NoError(t, co.VerifyJWT(token.IdToken, jwks, &claims))
+	require.NotEmpty(t, claims.Subject)
 
 	// Confirm the UserInfo endpoint resolves the same subject.
 	userinfoAccessor, err := NewUserInfoAccessor()
 	require.NoError(t, err)
 	userinfoClaims, err := userinfoAccessor.Fetch(metadata.UserinfoEndpoint, token.AccessToken)
 	require.NoError(t, err)
-	require.Equal(t, claims["sub"], userinfoClaims["sub"])
+	require.Equal(t, claims.Subject, userinfoClaims["sub"])
 }

@@ -36,16 +36,16 @@ func FetchJWKS(httpClient *http.Client, jwksUri string) (*jose.JSONWebKeySet, er
 	return &jwks, nil
 }
 
-// VerifyJWT verifies token's signature against jwks and returns its claims.
-func VerifyJWT(token string, jwks *jose.JSONWebKeySet) (map[string]any, error) {
+// VerifyJWT verifies token's signature against jwks and decodes its claims
+// into claims, a pointer to a claims struct or map.
+func VerifyJWT(token string, jwks *jose.JSONWebKeySet, claims any) error {
 	parsed, err := jwt.ParseSigned(token, signatureAlgorithms)
 	if err != nil {
-		return nil, fmt.Errorf("parse JWT: %w", err)
+		return fmt.Errorf("parse JWT: %w", err)
 	}
 
-	var claims map[string]any
-	if err = parsed.Claims(jwks, &claims); err != nil {
-		return nil, fmt.Errorf("verify JWT: %w", err)
+	if err = parsed.Claims(jwks, claims); err != nil {
+		return fmt.Errorf("verify JWT: %w", err)
 	}
-	return claims, nil
+	return nil
 }

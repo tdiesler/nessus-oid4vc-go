@@ -582,10 +582,10 @@ func CurrentState(issuerAlias string) (alias, username string, err error) {
 	return issuer.Alias, issuer.DefaultUser, nil
 }
 
-// loggedInUser returns the preferred_username in claims, an id_token's,
+// loggedInUser returns the preferred_username in an id_token's claims,
 // failing if it's missing or differs from expected, when set.
-func loggedInUser(claims map[string]any, expected string) (string, error) {
-	username, _ := claims["preferred_username"].(string)
+func loggedInUser(claims *protocol.IdTokenClaims, expected string) (string, error) {
+	username := claims.PreferredUsername
 	if username == "" {
 		return "", fmt.Errorf("id_token carries no preferred_username")
 	}

@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"time"
 
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
@@ -22,18 +21,14 @@ import (
 // key in its header (go-jose derives it from holderKey when signing), that
 // proves possession of holderKey and binds the request to cNonce.
 func buildProofJWT(holderKey jose.JSONWebKey, clientId, issuerURL, cNonce string) (string, error) {
-	opts := (&jose.SignerOptions{EmbedJWK: true}).WithType("openid4vci-proof+jwt")
+	opts := (&jose.SignerOptions{EmbedJWK: true}).WithType(protocol.KeyProofType)
 	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: holderKey.Key}, opts)
 	if err != nil {
 		return "", fmt.Errorf("build proof JWT signer: %w", err)
 	}
 
-	claims := jwt.Claims{
-		Issuer:   clientId,
-		Audience: jwt.Audience{issuerURL},
-		IssuedAt: jwt.NewNumericDate(time.Now()),
-	}
-	proof, err := jwt.Signed(signer).Claims(claims).Claims(map[string]any{"nonce": cNonce}).Serialize()
+	claims := protocol.NewKeyProofClaims(clientId, issuerURL, cNonce)
+	proof, err := jwt.Signed(signer).Claims(claims).Serialize()
 	if err != nil {
 		return "", fmt.Errorf("sign proof JWT: %w", err)
 	}

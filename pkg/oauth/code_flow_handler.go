@@ -50,10 +50,11 @@ func (c *ChromeAuthorizer) Authorize(req *protocol.AuthorizationRequest, usernam
 	errCh := make(chan error, 1)
 	srv := &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if msg := r.URL.Query().Get("error"); msg != "" {
-				errCh <- fmt.Errorf("authorize callback error: %s", msg)
+			resp := protocol.ParseAuthorizationResponse(r.URL.Query())
+			if err := resp.Err(); err != nil {
+				errCh <- fmt.Errorf("authorize callback error: %w", err)
 			} else {
-				codeCh <- r.URL.Query().Get("code")
+				codeCh <- resp.Code
 			}
 			if _, err := fmt.Fprintln(w, "ok"); err != nil {
 				log.ErrorE(err)

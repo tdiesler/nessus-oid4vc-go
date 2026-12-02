@@ -169,21 +169,18 @@ func (c *callbackListener) Close() {
 
 // handle serves the redirect_uri callback itself.
 func (c *callbackListener) handle(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
-	if msg := q.Get("error"); msg != "" {
-		if desc := q.Get("error_description"); desc != "" {
-			msg += ": " + desc
-		}
-		if _, err := fmt.Fprint(w, loginErrorPage(msg)); err != nil {
+	resp := protocol.ParseAuthorizationResponse(r.URL.Query())
+	if err := resp.Err(); err != nil {
+		if _, err := fmt.Fprint(w, loginErrorPage(err.Error())); err != nil {
 			co.ErrorE(err)
 		}
-		c.errCh <- fmt.Errorf("authorize callback error: %s", msg)
+		c.errCh <- fmt.Errorf("authorize callback error: %w", err)
 		return
 	}
 	if _, err := fmt.Fprint(w, loginSuccessPage); err != nil {
 		co.ErrorE(err)
 	}
-	c.codeCh <- q.Get("code")
+	c.codeCh <- resp.Code
 }
 
 // Functions ---------------------------------------------------------------------------------------------------------

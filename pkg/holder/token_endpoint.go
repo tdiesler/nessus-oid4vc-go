@@ -3,10 +3,8 @@ package holder
 import (
 	"fmt"
 	"net/http"
-	"net/url"
 	"time"
 
-	co "github.com/tdiesler/nessus-oid4vc-go/pkg/common"
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/protocol"
 )
 
@@ -84,13 +82,7 @@ type tokenEndpointAccessor struct{}
 // ExchangeAuthorizationCode redeems code, issued for redirectUri, as
 // clientId.
 func (a tokenEndpointAccessor) ExchangeAuthorizationCode(tokenEndpoint, clientId, code, redirectUri string) (*Token, []protocol.AuthorizationDetail, string, error) {
-	form := url.Values{}
-	form.Set("grant_type", "authorization_code")
-	form.Set("client_id", clientId)
-	form.Set("code", code)
-	form.Set("redirect_uri", redirectUri)
-
-	body, err := a.post(tokenEndpoint, form)
+	body, err := protocol.NewAuthorizationCodeTokenRequest(tokenEndpoint, clientId, code, redirectUri).Send(http.DefaultClient)
 	if err != nil {
 		return nil, nil, "", fmt.Errorf("exchange authorization code: %w", err)
 	}
@@ -100,14 +92,11 @@ func (a tokenEndpointAccessor) ExchangeAuthorizationCode(tokenEndpoint, clientId
 // RefreshToken redeems token's refresh token as clientId, or without
 // client_id for an Anonymous token, keeping the token's anonymity.
 func (a tokenEndpointAccessor) RefreshToken(tokenEndpoint, clientId string, token *Token) (*Token, []protocol.AuthorizationDetail, error) {
-	form := url.Values{}
-	form.Set("grant_type", "refresh_token")
-	form.Set("refresh_token", token.RefreshToken)
-	if !token.Anonymous {
-		form.Set("client_id", clientId)
+	if token.Anonymous {
+		clientId = ""
 	}
 
-	body, err := a.post(tokenEndpoint, form)
+	body, err := protocol.NewRefreshTokenRequest(tokenEndpoint, clientId, token.RefreshToken).Send(http.DefaultClient)
 	if err != nil {
 		return nil, nil, fmt.Errorf("refresh token: %w", err)
 	}
@@ -120,31 +109,17 @@ func (a tokenEndpointAccessor) RefreshToken(tokenEndpoint, clientId string, toke
 // clientId — or anonymously, yielding an Anonymous Token, when clientId is
 // empty.
 func (a tokenEndpointAccessor) exchangePreAuthorizedCode(tokenEndpoint, clientId, code, txCode string) (*Token, []protocol.AuthorizationDetail, error) {
-	form := url.Values{}
-	form.Set("grant_type", protocol.GrantTypePreAuthorizedCode)
-	form.Set("pre-authorized_code", code)
-	if txCode != "" {
-		form.Set("tx_code", txCode)
-	}
-	if clientId != "" {
-		form.Set("client_id", clientId)
-	}
-
-	body, err := a.post(tokenEndpoint, form)
+	body, err := protocol.NewPreAuthorizedCodeTokenRequest(tokenEndpoint, clientId, code).
+		WithTxCode(txCode).
+		Send(http.DefaultClient)
 	if err != nil {
 		return nil, nil, fmt.Errorf("exchange pre-authorized code: %w", err)
 	}
 	return a.token(body, clientId == ""), body.AuthorizationDetails, nil
 }
 
-// post sends form to tokenEndpoint and decodes the token response.
-func (a tokenEndpointAccessor) post(tokenEndpoint string, form url.Values) (protocol.TokenResponse, error) {
-	req := co.HttpPostRequest{Endpoint: tokenEndpoint}
-	return req.Post[protocol.TokenResponse](http.DefaultClient, form)
-}
-
 // token builds the Token body carries, anonymous as given.
-func (a tokenEndpointAccessor) token(body protocol.TokenResponse, anonymous bool) *Token {
+func (a tokenEndpointAccessor) token(body *protocol.TokenResponse, anonymous bool) *Token {
 	token := NewToken(body.AccessToken, body.RefreshToken, time.Now().Add(time.Duration(body.ExpiresIn)*time.Second))
 	token.Anonymous = anonymous
 	return token

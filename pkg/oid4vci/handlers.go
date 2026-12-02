@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"html/template"
 	"net/http"
-	"net/url"
 	"strings"
 
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/protocol"
@@ -70,16 +69,14 @@ type loginFormData struct {
 
 func handleAuthorizeForm(ci *CredentialIssuer) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		q := r.URL.Query()
-		clientId, redirectUri, responseType := q.Get("client_id"), q.Get("redirect_uri"), q.Get("response_type")
-
-		if err := ci.ValidateAuthorizationRequest(clientId, redirectUri, responseType); err != nil {
+		authRequest := protocol.ParseAuthorizationRequest(r.URL.Query())
+		if err := ci.ValidateAuthorizationRequest(authRequest.ClientId, authRequest.RedirectUri, authRequest.ResponseType); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		data := loginFormData{ClientId: clientId, RedirectUri: redirectUri, Scope: q.Get("scope"), State: q.Get("state"), IssuerState: q.Get("issuer_state")}
+		data := loginFormData{ClientId: authRequest.ClientId, RedirectUri: authRequest.RedirectUri, Scope: authRequest.Scope, State: authRequest.State, IssuerState: authRequest.IssuerState}
 		_ = loginFormTemplate.Execute(w, data)
 	}
 }
@@ -91,27 +88,22 @@ func handleAuthorizeLogin(ci *CredentialIssuer) http.HandlerFunc {
 			return
 		}
 
-		clientId, redirectUri, scope, state := r.FormValue("client_id"), r.FormValue("redirect_uri"), r.FormValue("scope"), r.FormValue("state")
-
-		code, err := ci.CompleteLogin(clientId, redirectUri, scope, r.FormValue("issuer_state"), r.FormValue("username"), r.FormValue("password"))
+		// The login form re-posts the authorization request's parameters
+		// alongside the user's credentials.
+		authRequest := protocol.ParseAuthorizationRequest(r.Form)
+		code, err := ci.CompleteLogin(authRequest.ClientId, authRequest.RedirectUri, authRequest.Scope, authRequest.IssuerState,
+			r.FormValue("username"), r.FormValue("password"))
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusUnauthorized)
 			return
 		}
 
-		callback, err := url.Parse(redirectUri)
+		callback, err := protocol.NewAuthorizationResponse(code, authRequest.State).ToRedirectUrl(authRequest.RedirectUri)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		q := callback.Query()
-		q.Set("code", code)
-		if state != "" {
-			q.Set("state", state)
-		}
-		callback.RawQuery = q.Encode()
-
-		http.Redirect(w, r, callback.String(), http.StatusFound)
+		http.Redirect(w, r, callback, http.StatusFound)
 	}
 }
 
@@ -128,14 +120,14 @@ func handleCreateCredentialOffer(ci *CredentialIssuer) http.HandlerFunc {
 			return
 		}
 
-		q := r.URL.Query()
-		if responseType := q.Get("type"); responseType != "" && responseType != protocol.OfferResponseUri {
-			http.Error(w, fmt.Sprintf("unsupported response type %q", responseType), http.StatusBadRequest)
+		offerRequest := protocol.ParseCreateCredentialOfferRequest(r.URL.Query())
+		if offerRequest.Type != "" && offerRequest.Type != protocol.OfferResponseUri {
+			http.Error(w, fmt.Sprintf("unsupported response type %q", offerRequest.Type), http.StatusBadRequest)
 			return
 		}
 
-		offer, err := ci.CreateCredentialOffer(strings.TrimPrefix(auth, prefix), q.Get("credential_configuration_id"), q.Get("target_user"),
-			q.Get("pre_authorized") == "true", q.Get("tx_code") == "true")
+		offer, err := ci.CreateCredentialOffer(strings.TrimPrefix(auth, prefix), offerRequest.CredentialConfigurationId, offerRequest.TargetUser,
+			offerRequest.PreAuthorized, offerRequest.TxCode)
 		if errors.Is(err, errOfferNotPermitted) {
 			http.Error(w, err.Error(), http.StatusForbidden)
 			return
@@ -228,7 +220,7 @@ func handleRevoke(ci *CredentialIssuer) http.HandlerFunc {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		_ = ci.Logout(r.FormValue("token"))
+		_ = ci.Logout(protocol.ParseRevocationRequest(r.Form).Token)
 		w.WriteHeader(http.StatusOK)
 	}
 }
@@ -240,17 +232,22 @@ func handleToken(ci *CredentialIssuer) http.HandlerFunc {
 			return
 		}
 
+		req, err := protocol.ParseTokenRequest(r.Form)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+
 		var token *protocol.TokenResponse
-		var err error
-		switch grantType := r.FormValue("grant_type"); grantType {
-		case "authorization_code":
-			token, err = ci.ExchangeCode(r.FormValue("code"), r.FormValue("client_id"), r.FormValue("redirect_uri"))
-		case "refresh_token":
-			token, err = ci.RefreshAccessToken(r.FormValue("refresh_token"), r.FormValue("client_id"))
+		switch req.GrantType {
+		case protocol.GrantTypeAuthorizationCode:
+			token, err = ci.ExchangeCode(req.Code, req.ClientId, req.RedirectUri)
+		case protocol.GrantTypeRefreshToken:
+			token, err = ci.RefreshAccessToken(req.RefreshToken, req.ClientId)
 		case protocol.GrantTypePreAuthorizedCode:
-			token, err = ci.ExchangePreAuthorizedCode(r.FormValue("pre-authorized_code"), r.FormValue("tx_code"), r.FormValue("client_id"))
+			token, err = ci.ExchangePreAuthorizedCode(req.PreAuthorizedCode, req.TxCode, req.ClientId)
 		default:
-			err = fmt.Errorf("unsupported grant_type %q", grantType)
+			err = fmt.Errorf("unsupported grant_type %q", req.GrantType)
 		}
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)

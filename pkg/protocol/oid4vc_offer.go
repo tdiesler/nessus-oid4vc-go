@@ -2,12 +2,9 @@ package protocol
 
 import (
 	"net/url"
+	"strconv"
 	"strings"
 )
-
-// GrantTypePreAuthorizedCode is the grant type OID4VCI defines for the
-// Pre-Authorized Code Flow (OID4VCI §3.5, §4.1.1).
-const GrantTypePreAuthorizedCode = "urn:ietf:params:oauth:grant-type:pre-authorized_code"
 
 // Response types of Keycloak's create-credential-offer endpoint.
 const (
@@ -15,6 +12,68 @@ const (
 	OfferResponseUri   = "uri"
 	OfferResponseUriQr = "uri_qr"
 )
+
+// CreateCredentialOfferRequest ========================================================================================
+
+// CreateCredentialOfferRequest is the query of a request to Keycloak's
+// create-credential-offer endpoint — no specification defines offer
+// creation — for an offer of CredentialConfigurationId bound to
+// TargetUser: carrying a pre-authorized_code grant with PreAuthorized,
+// otherwise an authorization_code grant, and a generated tx_code with
+// TxCode. Type selects the response shape (OfferResponseUri, ...); empty
+// leaves it to the issuer's default.
+type CreateCredentialOfferRequest struct {
+	CredentialConfigurationId string
+	TargetUser                string
+	PreAuthorized             bool
+	TxCode                    bool
+	Type                      string
+}
+
+// NewCreateCredentialOfferRequest constructs a CreateCredentialOfferRequest
+// for an authorization_code grant offer of credentialConfigurationId bound
+// to targetUser.
+func NewCreateCredentialOfferRequest(credentialConfigurationId, targetUser string) *CreateCredentialOfferRequest {
+	return &CreateCredentialOfferRequest{
+		CredentialConfigurationId: credentialConfigurationId,
+		TargetUser:                targetUser,
+	}
+}
+
+// WithPreAuthorized sets whether req's offer carries a pre-authorized_code
+// grant. Returns req.
+func (req *CreateCredentialOfferRequest) WithPreAuthorized(preAuthorized bool) *CreateCredentialOfferRequest {
+	req.PreAuthorized = preAuthorized
+	return req
+}
+
+// WithTxCode sets whether the issuer generates a tx_code for req's offer.
+// Returns req.
+func (req *CreateCredentialOfferRequest) WithTxCode(txCode bool) *CreateCredentialOfferRequest {
+	req.TxCode = txCode
+	return req
+}
+
+// WithType sets req's response type. Returns req.
+func (req *CreateCredentialOfferRequest) WithType(responseType string) *CreateCredentialOfferRequest {
+	req.Type = responseType
+	return req
+}
+
+// ToValues renders req as its query parameters. pre_authorized is always
+// sent explicitly rather than left to the issuer's default; tx_code only
+// when set, and type only when non-empty.
+func (req *CreateCredentialOfferRequest) ToValues() url.Values {
+	values := url.Values{}
+	values.Set("credential_configuration_id", req.CredentialConfigurationId)
+	values.Set("target_user", req.TargetUser)
+	values.Set("pre_authorized", strconv.FormatBool(req.PreAuthorized))
+	if req.TxCode {
+		values.Set("tx_code", "true")
+	}
+	setIfNotEmpty(values, "type", req.Type)
+	return values
+}
 
 // CredentialOfferURI ==================================================================================================
 
@@ -166,4 +225,16 @@ type TxCode struct {
 // NewTxCode constructs a TxCode of inputMode and length.
 func NewTxCode(inputMode string, length int) *TxCode {
 	return &TxCode{InputMode: inputMode, Length: length}
+}
+
+// Functions -----------------------------------------------------------------------------------------------------------
+
+// ParseCreateCredentialOfferRequest parses a create-credential-offer
+// request's query parameters; pre_authorized and tx_code are set only by
+// an explicit "true".
+func ParseCreateCredentialOfferRequest(values url.Values) *CreateCredentialOfferRequest {
+	return NewCreateCredentialOfferRequest(values.Get("credential_configuration_id"), values.Get("target_user")).
+		WithPreAuthorized(values.Get("pre_authorized") == "true").
+		WithTxCode(values.Get("tx_code") == "true").
+		WithType(values.Get("type"))
 }

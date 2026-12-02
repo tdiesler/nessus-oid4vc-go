@@ -121,15 +121,28 @@ type HttpPostRequest struct {
 	abstractHttpRequest
 }
 
-// Post executes a form-encoded POST of form to r.Endpoint, authenticating
-// with HTTP Basic auth when username is non-empty, and JSON-decodes a 2xx
-// response as T.
+// Post executes a form-encoded POST of form to r.Endpoint (see PostBytes)
+// and JSON-decodes the response body as T.
 func (r *HttpPostRequest) Post[T any](httpClient *http.Client, form url.Values) (T, error) {
 	var result T
 
-	req, err := http.NewRequest(http.MethodPost, r.Endpoint, strings.NewReader(form.Encode()))
+	body, err := r.PostBytes(httpClient, form)
 	if err != nil {
 		return result, err
+	}
+
+	if err := json.Unmarshal(body, &result); err != nil {
+		return result, fmt.Errorf("POST %s: decode response: %w", r.Endpoint, err)
+	}
+	return result, nil
+}
+
+// PostBytes executes a form-encoded POST of form to r.Endpoint, sending
+// r.Authorization when non-empty, and returns a 200 response's raw body.
+func (r *HttpPostRequest) PostBytes(httpClient *http.Client, form url.Values) ([]byte, error) {
+	req, err := http.NewRequest(http.MethodPost, r.Endpoint, strings.NewReader(form.Encode()))
+	if err != nil {
+		return nil, err
 	}
 
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -139,18 +152,16 @@ func (r *HttpPostRequest) Post[T any](httpClient *http.Client, form url.Values) 
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return result, err
+		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("POST %s: read response: %w", r.Endpoint, err)
+	}
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return result, fmt.Errorf("POST %s: %s: %s", r.Endpoint, resp.Status, body)
+		return nil, fmt.Errorf("POST %s: %s: %s", r.Endpoint, resp.Status, body)
 	}
-
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return result, err
-	}
-
-	return result, nil
+	return body, nil
 }

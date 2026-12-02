@@ -35,10 +35,6 @@ const (
 // lacking the Vault permission to create the requested offer.
 var errOfferNotPermitted = errors.New("not permitted to create this credential offer")
 
-// keyProofType is the typ header OID4VCI requires on a holder's key-proof
-// JWT (§8.2.1.1).
-const keyProofType = "openid4vci-proof+jwt"
-
 // CredentialIssuer =======================================================================================================
 
 // CredentialIssuer is this service's own OID4VCI Credential Issuer,
@@ -510,16 +506,13 @@ func (ci *CredentialIssuer) VerifyKeyProof(clientId, proofJwt string) (*jose.JSO
 	if len(token.Headers) != 1 || token.Headers[0].JSONWebKey == nil {
 		return nil, fmt.Errorf("key proof: missing embedded jwk")
 	}
-	if token.Headers[0].ExtraHeaders[jose.HeaderType] != keyProofType {
+	if token.Headers[0].ExtraHeaders[jose.HeaderType] != protocol.KeyProofType {
 		return nil, fmt.Errorf("key proof: unexpected typ %q", token.Headers[0].ExtraHeaders[jose.HeaderType])
 	}
 	holderKey := token.Headers[0].JSONWebKey
 
-	var claims jwt.Claims
-	var custom struct {
-		Nonce string `json:"nonce"`
-	}
-	if err := token.Claims(holderKey.Key, &claims, &custom); err != nil {
+	var claims protocol.KeyProofClaims
+	if err := token.Claims(holderKey.Key, &claims); err != nil {
 		return nil, fmt.Errorf("verify key proof: %w", err)
 	}
 	if err := claims.Validate(jwt.Expected{Issuer: clientId, AnyAudience: jwt.Audience{ci.Issuer}, Time: time.Now()}); err != nil {
@@ -528,7 +521,7 @@ func (ci *CredentialIssuer) VerifyKeyProof(clientId, proofJwt string) (*jose.JSO
 	if clientId == "" && claims.Issuer != "" {
 		return nil, fmt.Errorf("verify key proof: iss must be omitted for an anonymous session")
 	}
-	if err := ci.nonces.Consume(custom.Nonce); err != nil {
+	if err := ci.nonces.Consume(claims.Nonce); err != nil {
 		return nil, fmt.Errorf("verify key proof: %w", err)
 	}
 
@@ -610,20 +603,11 @@ func (ci *CredentialIssuer) signIdToken(subject, clientId, scope string) (string
 		return "", fmt.Errorf("build id_token signer: %w", err)
 	}
 
-	now := time.Now()
-	claims := jwt.Claims{
-		Issuer:   ci.Issuer,
-		Subject:  subject,
-		Audience: jwt.Audience{clientId},
-		IssuedAt: jwt.NewNumericDate(now),
-		Expiry:   jwt.NewNumericDate(now.Add(tokenTTL)),
-	}
-
-	builder := jwt.Signed(signer).Claims(claims)
+	claims := protocol.NewIdTokenClaims(ci.Issuer, subject, clientId, tokenTTL)
 	if slices.Contains(strings.Fields(scope), "profile") {
-		builder = builder.Claims(map[string]any{"preferred_username": subject})
+		claims.PreferredUsername = subject
 	}
-	idToken, err := builder.Serialize()
+	idToken, err := jwt.Signed(signer).Claims(claims).Serialize()
 	if err != nil {
 		return "", fmt.Errorf("sign id_token: %w", err)
 	}

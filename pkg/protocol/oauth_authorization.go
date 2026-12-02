@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"fmt"
 	"net/url"
 )
 
@@ -25,6 +26,10 @@ type AuthorizationRequest struct {
 
 	// Scope is OPTIONAL.
 	Scope string
+
+	// State is RECOMMENDED: an opaque value the authorization server
+	// returns unchanged in its AuthorizationResponse.
+	State string
 
 	// IssuerState is OPTIONAL: the issuer_state of the credential offer the
 	// request redeems (OID4VCI §5.1.3).
@@ -69,24 +74,90 @@ func (req *AuthorizationRequest) WithScope(scope string) *AuthorizationRequest {
 	return req
 }
 
-// ToRequestUrl renders the request as the URL a user-agent is sent to.
-// RedirectUri, Scope, and IssuerState are omitted entirely when unset,
-// since they're optional — unlike an empty client_id or response_type, an
-// empty optional parameter is not the same thing as omitting it.
+// WithState sets req's state. Returns req.
+func (req *AuthorizationRequest) WithState(state string) *AuthorizationRequest {
+	req.State = state
+	return req
+}
+
+// ToRequestUrl renders the request as the URL a user-agent is sent to: its
+// Endpoint with ToValues as query string.
 func (req *AuthorizationRequest) ToRequestUrl() string {
-	q := url.Values{}
-	q.Set("client_id", req.ClientId)
-	q.Set("response_type", req.ResponseType)
-	if req.RedirectUri != "" {
-		q.Set("redirect_uri", req.RedirectUri)
+	return req.Endpoint + "?" + req.ToValues().Encode()
+}
+
+// ToValues renders the request's parameters. RedirectUri, Scope, State,
+// and IssuerState are omitted entirely when unset, since they're optional
+// — unlike an empty client_id or response_type, an empty optional
+// parameter is not the same thing as omitting it.
+func (req *AuthorizationRequest) ToValues() url.Values {
+	values := url.Values{}
+	values.Set("client_id", req.ClientId)
+	values.Set("response_type", req.ResponseType)
+	setIfNotEmpty(values, "redirect_uri", req.RedirectUri)
+	setIfNotEmpty(values, "scope", req.Scope)
+	setIfNotEmpty(values, "state", req.State)
+	setIfNotEmpty(values, "issuer_state", req.IssuerState)
+	return values
+}
+
+// AuthorizationResponse ===============================================================================================
+
+// AuthorizationResponse is an OAuth 2.0 Authorization Response (RFC 6749
+// §4.1.2) or its Error Response (§4.1.2.1): the query parameters the
+// authorization server redirects the user-agent back to the client's
+// redirect_uri with.
+type AuthorizationResponse struct {
+
+	// Code is REQUIRED on success.
+	Code string
+
+	// State is REQUIRED if the request carried one, echoing it unchanged.
+	State string
+
+	// Error is REQUIRED on failure: an RFC 6749 §4.1.2.1 error code.
+	Error string
+
+	// ErrorDescription is OPTIONAL on failure: human-readable detail.
+	ErrorDescription string
+}
+
+// NewAuthorizationResponse constructs a successful AuthorizationResponse
+// carrying code and state.
+func NewAuthorizationResponse(code, state string) AuthorizationResponse {
+	return AuthorizationResponse{
+		Code:  code,
+		State: state,
 	}
-	if req.Scope != "" {
-		q.Set("scope", req.Scope)
+}
+
+// Err returns resp's error, with its description when present, or nil for
+// a successful response.
+func (resp AuthorizationResponse) Err() error {
+	if resp.Error == "" {
+		return nil
 	}
-	if req.IssuerState != "" {
-		q.Set("issuer_state", req.IssuerState)
+	if resp.ErrorDescription != "" {
+		return fmt.Errorf("%s: %s", resp.Error, resp.ErrorDescription)
 	}
-	return req.Endpoint + "?" + q.Encode()
+	return fmt.Errorf("%s", resp.Error)
+}
+
+// ToRedirectUrl renders resp as redirectUri with resp's parameters added
+// to its query string — keeping any query redirectUri already has (RFC
+// 6749 §3.1.2) — omitting unset parameters.
+func (resp AuthorizationResponse) ToRedirectUrl(redirectUri string) (string, error) {
+	callback, err := url.Parse(redirectUri)
+	if err != nil {
+		return "", fmt.Errorf("parse redirect_uri %q: %w", redirectUri, err)
+	}
+	q := callback.Query()
+	setIfNotEmpty(q, "code", resp.Code)
+	setIfNotEmpty(q, "state", resp.State)
+	setIfNotEmpty(q, "error", resp.Error)
+	setIfNotEmpty(q, "error_description", resp.ErrorDescription)
+	callback.RawQuery = q.Encode()
+	return callback.String(), nil
 }
 
 // AuthorizationDetailTypeOpenIdCredential is the authorization_details
@@ -117,4 +188,27 @@ func NewAuthorizationDetail(detailType, credentialConfigurationId string, creden
 		CredentialConfigurationId: credentialConfigurationId,
 		CredentialIdentifiers:     credentialIdentifiers,
 	}
+}
+
+// Functions -----------------------------------------------------------------------------------------------------------
+
+// ParseAuthorizationRequest parses an authorization request's parameters
+// — a GET's query string, or a POST's form body. The result has no
+// Endpoint: that's where the request was received, not part of it.
+func ParseAuthorizationRequest(values url.Values) *AuthorizationRequest {
+	return NewAuthorizationRequest("", values.Get("client_id")).
+		WithResponseType(values.Get("response_type")).
+		WithRedirectUri(values.Get("redirect_uri")).
+		WithScope(values.Get("scope")).
+		WithState(values.Get("state")).
+		WithIssuerState(values.Get("issuer_state"))
+}
+
+// ParseAuthorizationResponse parses an authorization response's query
+// parameters, as received at the client's redirect_uri.
+func ParseAuthorizationResponse(values url.Values) AuthorizationResponse {
+	resp := NewAuthorizationResponse(values.Get("code"), values.Get("state"))
+	resp.Error = values.Get("error")
+	resp.ErrorDescription = values.Get("error_description")
+	return resp
 }

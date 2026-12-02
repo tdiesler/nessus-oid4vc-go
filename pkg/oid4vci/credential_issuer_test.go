@@ -171,14 +171,14 @@ func TestOAuthAuthorization(t *testing.T) {
 
 			jwks, err := oauth.FetchJWKS()
 			require.NoError(t, err)
-			claims, err := co.VerifyJWT(token.IdToken, jwks)
-			require.NoError(t, err)
-			require.Equal(t, testIssuer, claims["iss"])
-			require.Equal(t, co.UserAlice, claims["sub"])
+			var claims protocol.IdTokenClaims
+			require.NoError(t, co.VerifyJWT(token.IdToken, jwks, &claims))
+			require.Equal(t, testIssuer, claims.Issuer)
+			require.Equal(t, co.UserAlice, claims.Subject)
 			if scope == "openid profile" {
-				require.Equal(t, co.UserAlice, claims["preferred_username"])
+				require.Equal(t, co.UserAlice, claims.PreferredUsername)
 			} else {
-				require.NotContains(t, claims, "preferred_username")
+				require.Empty(t, claims.PreferredUsername)
 			}
 		})
 	}
@@ -586,16 +586,12 @@ func TestVerifyKeyProofRejectsInvalidProofs(t *testing.T) {
 func buildTestKeyProof(t *testing.T, holderKey any, clientId, audience, nonce string) string {
 	t.Helper()
 
-	opts := (&jose.SignerOptions{EmbedJWK: true}).WithType(keyProofType)
+	opts := (&jose.SignerOptions{EmbedJWK: true}).WithType(protocol.KeyProofType)
 	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: holderKey}, opts)
 	require.NoError(t, err)
 
-	claims := jwt.Claims{
-		Issuer:   clientId,
-		Audience: jwt.Audience{audience},
-		IssuedAt: jwt.NewNumericDate(time.Now()),
-	}
-	proof, err := jwt.Signed(signer).Claims(claims).Claims(map[string]any{"nonce": nonce}).Serialize()
+	claims := protocol.NewKeyProofClaims(clientId, audience, nonce)
+	proof, err := jwt.Signed(signer).Claims(claims).Serialize()
 	require.NoError(t, err)
 	return proof
 }

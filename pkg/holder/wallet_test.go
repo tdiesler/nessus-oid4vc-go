@@ -2,8 +2,10 @@ package holder
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/tdiesler/nessus-oid4vc-go/pkg/protocol"
 )
 
 // TestAddIssuer adds issuers to an empty wallet directory: the first
@@ -44,20 +46,22 @@ func TestAddIssuer(t *testing.T) {
 // preferred_username: adopted without an expected user,
 // accepted when it matches one, and rejected when it differs or is missing.
 func TestLoggedInUser(t *testing.T) {
-	claims := map[string]any{"sub": "7ede7911", "preferred_username": "max"}
+	claims := protocol.NewIdTokenClaims("https://issuer.test", "7ede7911", "client", time.Hour)
+	claims.PreferredUsername = "max"
 
-	username, err := loggedInUser(claims, "")
+	username, err := loggedInUser(&claims, "")
 	require.NoError(t, err)
 	require.Equal(t, "max", username)
 
-	username, err = loggedInUser(claims, "max")
+	username, err = loggedInUser(&claims, "max")
 	require.NoError(t, err)
 	require.Equal(t, "max", username)
 
-	_, err = loggedInUser(claims, "alice")
+	_, err = loggedInUser(&claims, "alice")
 	require.ErrorContains(t, err, `issuer authenticated "max", not "alice"; no session stored`)
 
-	_, err = loggedInUser(map[string]any{"sub": "7ede7911"}, "max")
+	claims.PreferredUsername = ""
+	_, err = loggedInUser(&claims, "max")
 	require.ErrorContains(t, err, "no preferred_username")
 }
 
