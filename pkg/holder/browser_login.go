@@ -2,8 +2,10 @@ package holder
 
 import (
 	"context"
+	_ "embed"
 	"errors"
 	"fmt"
+	"html/template"
 	"net"
 	"net/http"
 	"net/url"
@@ -171,28 +173,26 @@ func (c *callbackListener) Close() {
 func (c *callbackListener) handle(w http.ResponseWriter, r *http.Request) {
 	resp := protocol.ParseAuthorizationResponse(r.URL.Query())
 	if err := resp.Err(); err != nil {
-		if _, err := fmt.Fprint(w, loginErrorPage(err.Error())); err != nil {
-			co.ErrorE(err)
-		}
+		writeCallbackPage(w, err.Error())
 		c.errCh <- fmt.Errorf("authorize callback error: %w", err)
 		return
 	}
-	if _, err := fmt.Fprint(w, loginSuccessPage); err != nil {
-		co.ErrorE(err)
-	}
+	writeCallbackPage(w, "")
 	c.codeCh <- resp.Code
 }
 
 // Functions ---------------------------------------------------------------------------------------------------------
 
-// loginSuccessPage and loginErrorPage are shown in the user-agent after
-// the callback, whether that's a real browser (interactive mode) or
-// chromedp's headless one (harmless there — nothing reads the response).
-const loginSuccessPage = `<html><body><h2>Login successful</h2><p>You can close this tab.</p></body></html>`
+// callbackHtml is the template source of the page shown in the user-agent
+// after the callback: a success page, or a failure page naming its error.
+//
+//go:embed callback.html
+var callbackHtml string
 
-func loginErrorPage(msg string) string {
-	return fmt.Sprintf(`<html><body><h2>Login failed</h2><p>%s</p></body></html>`, msg)
-}
+// callbackTemplate renders callbackHtml, styled after Vault's UI. It's
+// shown whether the user-agent is a real browser (interactive mode) or
+// chromedp's headless one (harmless there — nothing reads the response).
+var callbackTemplate = template.Must(template.New("callback").Parse(callbackHtml))
 
 // newCallbackListener starts a callbackListener bound to redirectUri's host:port.
 func newCallbackListener(redirectUri string) (*callbackListener, error) {
@@ -246,4 +246,14 @@ func OpenWithSystem(targetUrl string) error {
 		cmd = exec.Command("xdg-open", targetUrl)
 	}
 	return cmd.Start()
+}
+
+// writeCallbackPage renders the callback page to w: the failure page
+// naming errMsg — HTML-escaped, as it comes from the callback's query —
+// or the success page when errMsg is empty.
+func writeCallbackPage(w http.ResponseWriter, errMsg string) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := callbackTemplate.Execute(w, map[string]string{"Error": errMsg}); err != nil {
+		co.ErrorE(err)
+	}
 }

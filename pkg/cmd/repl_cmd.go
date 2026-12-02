@@ -31,23 +31,24 @@ func NewReplOpts() *ReplOpts {
 
 // Run opens an interactive prompt that runs oid4vc's own subcommands one
 // line at a time, in-process, until the user exits with "exit", "quit", or
-// Ctrl-D. Prints oid4vc's title and o.Issuer's current issuer:user state
-// before the first prompt. Command history persists across restarts in
-// .config/history.txt, excluding "exit"/"quit"/"history" lines and
-// consecutive duplicates of the previous line. "history" lists it as a
+// Ctrl-D. Prints oid4vc's title, the OID4VCI Server's status, and
+// o.Issuer's current issuer:user state before the first prompt. Command
+// history persists across restarts in .config/history.txt, excluding
+// "exit"/"quit"/"history" lines and consecutive duplicates of the previous
+// line. "history" lists it as a
 // 1-based numbered list, and "!N" re-runs its Nth entry, both the way sh's
 // builtins do. The REPL uses an OID4VCI Server already running at the
 // configured address, or runs one itself until it exits.
 func (o *ReplOpts) Run() error {
 	fmt.Println(rootShort)
+	stopServer := o.ensureServer()
+	defer stopServer()
+
 	if alias, username, err := holder.CurrentState(o.Issuer); err == nil {
 		co.InfoF("%s:%s", alias, username)
 	} else {
 		fmt.Println(err)
 	}
-
-	stopServer := o.ensureServer()
-	defer stopServer()
 
 	historyFile := filepath.Join(co.HomeDir(), ".config", "history.txt")
 	history := loadReplHistory(historyFile)

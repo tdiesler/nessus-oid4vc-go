@@ -1,6 +1,7 @@
 package oid4vci
 
 import (
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -41,29 +42,19 @@ func NewMux(ci *CredentialIssuer) *http.ServeMux {
 
 // Functions ---------------------------------------------------------------------------------------------------------
 
-// loginFormTemplate renders a minimal userpass login form: client_id,
+// loginFormHtml is the userpass login form's template source, styled after
+// Vault's own UI.
+//
+//go:embed login.html
+var loginFormHtml string
+
+// loginFormTemplate renders the userpass login form: client_id,
 // redirect_uri, scope, state, and issuer_state are threaded through as
-// hidden fields rather than
-// server-side session state, since there's nothing sensitive in them that
-// the holder's own user-agent didn't already supply in the GET request.
-// A rejected login renders the form again, with its error above it.
-var loginFormTemplate = template.Must(template.New("login").Parse(`<!DOCTYPE html>
-<html>
-<body>
-{{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
-<form method="POST" action="/authorize">
-<input type="hidden" name="client_id" value="{{.ClientId}}">
-<input type="hidden" name="redirect_uri" value="{{.RedirectUri}}">
-<input type="hidden" name="scope" value="{{.Scope}}">
-<input type="hidden" name="state" value="{{.State}}">
-<input type="hidden" name="issuer_state" value="{{.IssuerState}}">
-<input name="username" placeholder="Username" autocomplete="username">
-<input name="password" type="password" placeholder="Password" autocomplete="current-password">
-<button type="submit">Login</button>
-</form>
-</body>
-</html>
-`))
+// hidden fields rather than server-side session state, since there's
+// nothing sensitive in them that the holder's own user-agent didn't
+// already supply in the GET request. A rejected login renders the form
+// again, with its error above it.
+var loginFormTemplate = template.Must(template.New("login").Parse(loginFormHtml))
 
 type loginFormData struct {
 	ClientId    string
