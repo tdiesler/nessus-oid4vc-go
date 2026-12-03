@@ -17,9 +17,13 @@ func TestAppConfigLoading(t *testing.T) {
 	require.Equal(t, "http://127.0.0.1:9000", cfg.Oid4vciAddr)
 
 	claims := []string{"id", "email", "firstName", "familyName"}
+	ticketClaims := []string{"ticketRef", "passengerName", "flightNumber", "route", "departureDateTime"}
+	ticketMapper := ClaimsMapperConfig{Type: ClaimsMapperKv, Path: "airline/{subject}/airline_ticket"}
 	require.Equal(t, []CredentialConfig{
 		{Id: "natural_person_sd", Format: "dc+sd-jwt", Vct: "NaturalPerson", Claims: claims, ClaimsMapper: ClaimsMapperConfig{Type: ClaimsMapperKv, Path: "subjects/{subject}/natural_person"}},
 		{Id: "natural_person_jwt", Format: "jwt_vc_json", Vct: "NaturalPerson", Claims: claims, ClaimsMapper: ClaimsMapperConfig{Type: ClaimsMapperKv, Path: "subjects/{subject}/natural_person"}},
+		{Id: "airline_ticket_sd", Format: "dc+sd-jwt", Vct: "AirlineTicket", Claims: ticketClaims, ClaimsMapper: ticketMapper},
+		{Id: "airline_ticket_jwt", Format: "jwt_vc_json", Vct: "AirlineTicket", Claims: ticketClaims, ClaimsMapper: ticketMapper},
 	}, cfg.CredentialConfigurations)
 	require.Equal(t, []ScopeConfig{
 		{Name: "natural_person", CredentialConfigurationIds: []string{"natural_person_sd", "natural_person_jwt"}},

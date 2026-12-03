@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/url"
 )
@@ -11,7 +12,8 @@ import (
 // against an authorization server's authorization endpoint. The shape is
 // shared across grant types (Authorization Code, RFC 6749 §4.1.1; Implicit,
 // §4.2.1; ...) — they differ only in response_type — extended with
-// OID4VCI's issuer_state (OID4VCI §5.1.3).
+// OID4VCI's authorization_details (OID4VCI §5.1.1, RFC 9396 §2) and
+// issuer_state (OID4VCI §5.1.3).
 type AuthorizationRequest struct {
 	Endpoint string
 
@@ -34,6 +36,11 @@ type AuthorizationRequest struct {
 	// IssuerState is OPTIONAL: the issuer_state of the credential offer the
 	// request redeems (OID4VCI §5.1.3).
 	IssuerState string
+
+	// AuthorizationDetails is OPTIONAL: the credentials the request asks
+	// authorization for, as an alternative to naming them by scope
+	// (OID4VCI §5.1.1).
+	AuthorizationDetails []AuthorizationDetail
 }
 
 // NewAuthorizationRequest constructs an AuthorizationRequest. endpoint and
@@ -47,6 +54,13 @@ func NewAuthorizationRequest(endpoint, clientId string) *AuthorizationRequest {
 		ClientId:     clientId,
 		ResponseType: "code",
 	}
+}
+
+// WithAuthorizationDetails sets req's authorization_details (OID4VCI
+// §5.1.1). Returns req.
+func (req *AuthorizationRequest) WithAuthorizationDetails(details ...AuthorizationDetail) *AuthorizationRequest {
+	req.AuthorizationDetails = details
+	return req
 }
 
 // WithIssuerState sets req's issuer_state (OID4VCI §5.1.3), binding it to
@@ -86,9 +100,10 @@ func (req *AuthorizationRequest) ToRequestUrl() string {
 	return req.Endpoint + "?" + req.ToValues().Encode()
 }
 
-// ToValues renders the request's parameters. RedirectUri, Scope, State,
-// and IssuerState are omitted entirely when unset, since they're optional
-// — unlike an empty client_id or response_type, an empty optional
+// ToValues renders the request's parameters, authorization_details as its
+// JSON array. RedirectUri, Scope, State, IssuerState, and
+// AuthorizationDetails are omitted entirely when unset, since they're
+// optional — unlike an empty client_id or response_type, an empty optional
 // parameter is not the same thing as omitting it.
 func (req *AuthorizationRequest) ToValues() url.Values {
 	values := url.Values{}
@@ -98,6 +113,12 @@ func (req *AuthorizationRequest) ToValues() url.Values {
 	setIfNotEmpty(values, "scope", req.Scope)
 	setIfNotEmpty(values, "state", req.State)
 	setIfNotEmpty(values, "issuer_state", req.IssuerState)
+	if len(req.AuthorizationDetails) > 0 {
+
+		// A slice of plain string fields always marshals
+		data, _ := json.Marshal(req.AuthorizationDetails)
+		values.Set("authorization_details", string(data))
+	}
 	return values
 }
 

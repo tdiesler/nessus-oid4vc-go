@@ -94,6 +94,25 @@ path "secret/data/subjects/{{identity.entity.name}}/*" {
 }
 EOF
 
+# Airline data: the ticket service's employees write each passenger's
+# ticket into the airline's own KV tree, outside the passenger's
+# subjects/ tree; a passenger reads only their own records there, which
+# lets them redeem an authorization_code ticket offer with their own login.
+#
+echo "Writing policy 'airline-tickets-write' ..."
+vault policy write airline-tickets-write - >/dev/null <<'EOF'
+path "secret/data/airline/+/airline_ticket" {
+  capabilities = ["create", "update"]
+}
+EOF
+
+echo "Writing policy 'airline-self' ..."
+vault policy write airline-self - >/dev/null <<'EOF'
+path "secret/data/airline/{{identity.entity.name}}/*" {
+  capabilities = ["read"]
+}
+EOF
+
 # Pre-authorized codes (issue #13's delegated minting): an offer creator
 # can mint a code for a subject without ever holding read access to that
 # subject's claims, and without Vault trying (and failing, see #5's
@@ -177,11 +196,11 @@ create_user() {
   case "${role}" in
     "${ROLE_ISSUER}")
       echo "Creating issuer user '${username}' ..."
-      vault write "auth/userpass/users/${username}" password="password" token_policies="credential-offer-create,preauth-code-create" >/dev/null
+      vault write "auth/userpass/users/${username}" password="password" token_policies="credential-offer-create,preauth-code-create,airline-tickets-write" >/dev/null
       ;;
     "${ROLE_HOLDER}")
       echo "Creating holder user '${username}' ..."
-      vault write "auth/userpass/users/${username}" password="password" token_policies="kv-mapper-self" >/dev/null
+      vault write "auth/userpass/users/${username}" password="password" token_policies="kv-mapper-self,airline-self" >/dev/null
       ;;
     "${ROLE_VERIFIER}")
       # Placeholder: no dedicated policy yet (OID4VP verifier work isn't scoped).
@@ -223,6 +242,13 @@ path "secret/data/subjects/${username}/natural_person" {
 }
 EOF
 
+    echo "Writing policy 'kv-mapper-${username}-airline_ticket' ..."
+    vault policy write "kv-mapper-${username}-airline_ticket" - >/dev/null <<EOF
+path "secret/data/airline/${username}/airline_ticket" {
+  capabilities = ["read"]
+}
+EOF
+
     echo "Writing policy 'entity-mapper-${username}' ..."
     vault policy write "entity-mapper-${username}" - >/dev/null <<EOF
 path "identity/entity/name/${username}" {
@@ -251,7 +277,8 @@ decode_jwt_payload() {
 create_user "${ROLE_HOLDER}" "alice" "Alice" "Wonderland" "alice@email.com"
 
 #
-# Issuer persona: Max, who creates credential offers, including
+# Issuer persona: Max, an employee of the ticket service, who writes
+# passengers' tickets and creates credential offers, including
 # pre-authorized codes, for holders.
 #
 create_user "${ROLE_ISSUER}" "max" "Max" "Mustermann" "max@email.com"

@@ -22,7 +22,23 @@ CredentialConfigurations:
     ClaimsMapper:
       Type: kv
       Path: subjects/{subject}/natural_person
+  - Id: airline_ticket_sd
+    Format: dc+sd-jwt
+    Vct: AirlineTicket
+    Claims: [ticketRef, passengerName, flightNumber, route, departureDateTime]
+    ClaimsMapper:
+      Type: kv
+      Path: airline/{subject}/airline_ticket
+  - Id: airline_ticket_jwt
+    Format: jwt_vc_json
+    Vct: AirlineTicket
+    Claims: [ticketRef, passengerName, flightNumber, route, departureDateTime]
+    ClaimsMapper:
+      Type: kv
+      Path: airline/{subject}/airline_ticket
 
+# A credential configuration no scope grants issues only through a
+# credential offer.
 Scopes:
   - Name: natural_person
     CredentialConfigurationIds: [natural_person_sd, natural_person_jwt]

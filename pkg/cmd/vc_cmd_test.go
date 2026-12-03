@@ -1,17 +1,21 @@
 package cmd
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/hashicorp/vault/api"
 	"github.com/stretchr/testify/require"
 	co "github.com/tdiesler/nessus-oid4vc-go/pkg/common"
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/holder"
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/oid4vci"
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/protocol"
+	"github.com/tdiesler/nessus-oid4vc-go/pkg/vault"
 )
 
 // TestDecodeDisclosure checks decodeDisclosure recovers an SD-JWT
@@ -302,7 +306,112 @@ func TestVcRedeemVaultPreAuthOffer(t *testing.T) {
 	}
 }
 
+// TestVcRedeemVaultTicketOffer drives the booking flow against the vault
+// issuer end to end: max, as the ticket service's employee, writes alice's
+// ticket into the airline's KV tree with his own Vault token, and creates
+// an authorization_code offer of each ticket configuration for her, which
+// alice's wallet fetches and redeems with vc redeem --from-offer and a
+// headless login as herself. The ticket configurations publish no scope,
+// so the wallet requests them by authorization_details; the stored
+// credential must carry the ticket's claims. Any ticket alice already
+// holds in Vault is restored afterward.
+func TestVcRedeemVaultTicketOffer(t *testing.T) {
+	iss := holder.IssuerVault
+
+	snapshot := oid4vci.TakeWalletSnapshot(t, iss)
+	defer func() { _ = snapshot.Restore() }()
+
+	wantClaims := map[string]any{
+		"ticketRef":         "TKT-TEST01",
+		"passengerName":     "Alice Wonderland",
+		"flightNumber":      "BA123",
+		"route":             "LHR-JFK",
+		"departureDateTime": "2026-12-24T08:30:00Z",
+	}
+
+	// Write alice's ticket as max
+	ticketPath := "airline/" + co.UserAlice + "/airline_ticket"
+	t.Cleanup(snapshotKv(t, ticketPath))
+	maxVaultToken, err := vault.UserpassLogin(co.UserMax, co.UserPassword)
+	require.NoError(t, err)
+	maxClient, err := vault.NewClient(maxVaultToken.Token)
+	require.NoError(t, err)
+	_, err = maxClient.KVv2("secret").Put(context.Background(), ticketPath, wantClaims)
+	require.NoError(t, err)
+
+	for _, credConfigId := range []string{"airline_ticket_sd", "airline_ticket_jwt"} {
+		t.Run(credConfigId, func(t *testing.T) {
+			clearOffers(t, iss)
+
+			key := NewKeyCreateOpts()
+			key.Issuer = iss
+			key.User = co.UserAlice
+			require.NoError(t, key.Run())
+
+			// Create the offer as max
+			login := NewLoginOpts()
+			login.Issuer = iss
+			login.User = co.UserMax
+			login.Password = co.UserPassword
+			require.NoError(t, login.Run())
+
+			create := NewOfferCreateOpts()
+			create.Issuer = iss
+			create.CredentialConfigurationId = credConfigId
+			create.TargetUser = co.UserAlice
+			require.NoError(t, create.Run())
+
+			// Fetch and redeem it as alice
+			fetch := NewOfferGetOpts()
+			fetch.Issuer = iss
+			require.NoError(t, fetch.Run())
+
+			redeem := NewVcRedeemOpts()
+			redeem.Issuer = iss
+			redeem.FromOffer = true
+			redeem.Password = co.UserPassword
+			require.NoError(t, redeem.Run())
+
+			// Check the stored credential's claims
+			conn := aliceConnection(t, iss)
+			require.Empty(t, conn.CredentialOffers)
+			vc := conn.Credentials[credConfigId+"_0000"]
+			require.NotEmpty(t, vc)
+			require.Equal(t, wantClaims, credentialClaims(t, vc))
+		})
+	}
+}
+
 // Private ---------------------------------------------------------------------------------------------------------------
+
+// credentialClaims returns vc's subject claims, without verifying its
+// signature: an SD-JWT VC's disclosed claims, or a jwt_vc_json
+// credential's credentialSubject.
+func credentialClaims(t *testing.T, vc string) map[string]any {
+	t.Helper()
+
+	// Decode the signed JWT's payload
+	parts := strings.Split(vc, "~")
+	_, payload, err := decodeJWT(parts[0])
+	require.NoError(t, err)
+
+	// jwt_vc_json: the claims are the credentialSubject
+	if len(parts) == 1 {
+		return payload["vc"].(map[string]any)["credentialSubject"].(map[string]any)
+	}
+
+	// dc+sd-jwt: the claims are the disclosures
+	subject := map[string]any{}
+	for _, disclosure := range parts[1:] {
+		if disclosure == "" {
+			continue
+		}
+		decoded, err := decodeDisclosure(disclosure)
+		require.NoError(t, err)
+		subject[decoded[1].(string)] = decoded[2]
+	}
+	return subject
+}
 
 // encodeJSONSegment JSON-marshals v and base64url-encodes it, the way a
 // JWT/disclosure segment is encoded.
@@ -318,4 +427,21 @@ func requireCurrentUser(t *testing.T, iss, username string) {
 	_, current, err := holder.CurrentState(iss)
 	require.NoError(t, err)
 	require.Equal(t, username, current)
+}
+
+// snapshotKv captures the KV v2 record at path under secret/, read with the
+// root token, and returns a function putting it back — or deleting the
+// record, when there was none.
+func snapshotKv(t *testing.T, path string) func() {
+	t.Helper()
+
+	root, err := vault.RootClient()
+	require.NoError(t, err)
+	kv := root.KVv2("secret")
+	secret, err := kv.Get(context.Background(), path)
+	if err != nil {
+		require.ErrorIs(t, err, api.ErrSecretNotFound)
+		return func() { _ = kv.DeleteMetadata(context.Background(), path) }
+	}
+	return func() { _, _ = kv.Put(context.Background(), path, secret.Data) }
 }

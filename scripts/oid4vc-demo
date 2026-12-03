@@ -5,9 +5,9 @@
 # every command be edited before it runs. Depends on the state
 # scripts/vault-setup creates.
 #
-# Usage: scripts/oid4vc-demo [--restart]
+# Usage: scripts/oid4vc-demo [--reset]
 #
-#   --restart  drop the holder's credentials, offers, and sessions from its
+#   --reset  drop the holder's credentials, offers, and sessions from its
 #              vault wallet (keys are kept) before starting
 
 set -euo pipefail
@@ -25,13 +25,55 @@ export NESSUS_OID4VC_CALLER_PID="$$"
 ISSUER="vault"
 WALLET_FILE="${PROJECT_DIR}/.config/wallet.${ISSUER}.json"
 
-# Holder persona, fixed by scripts/vault-setup.
+# Personas, fixed by scripts/vault-setup: the holder, and an employee of
+# the ticket service.
 HOLDER="alice"
+TICKET_AGENT="max"
+PASSWORD="password"
+
+# The Vault the ticket service writes to, as this project's server config
+# defines it, unless VAULT_ADDR is set.
+export VAULT_ADDR="${VAULT_ADDR:-$(yq -e '.Vault.Addr' "${PROJECT_DIR}/config/oid4vc-config.yml")}"
 
 VC_FMT="jwt"
 next="1"
 
 # Menu Actions ---------------------------------------------------------------------------------------------------------
+
+do_booking() {
+  local credential_configuration="airline_ticket_${VC_FMT}"
+  local ticket_ref="TKT-$(openssl rand -hex 3 | tr 'a-f' 'A-F')"
+
+  echo
+  echo "  Step 1/5: ${TICKET_AGENT} logs in to Vault for the ticket service"
+  _vault_login "${TICKET_AGENT}" || return 1
+
+  echo
+  echo "  Step 2/5: ${TICKET_AGENT} books ${HOLDER}'s flight, into the airline's own Vault KV tree"
+  _run_editable vault kv put "secret/airline/${HOLDER}/airline_ticket" \
+    ticketRef="${ticket_ref}" \
+    passengerName="Alice Wonderland" \
+    flightNumber=BA123 \
+    route=LHR-JFK \
+    departureDateTime=2026-12-24T08:30:00Z || return 1
+
+  echo
+  echo "  Step 3/5: ${TICKET_AGENT} creates an authorization_code ticket offer for ${HOLDER}"
+  _run_headless "${OID4VC}" login \
+    --user="${TICKET_AGENT}" \
+    --password="${PASSWORD}" || return 1
+  _run_editable "${OID4VC}" offer create \
+    --target-user="${HOLDER}" \
+    --credential-configuration="${credential_configuration}" || return 1
+
+  echo
+  echo "  Step 4/5: ${HOLDER}'s wallet fetches the offer"
+  _run_editable "${OID4VC}" offer get || return 1
+
+  echo
+  echo "  Step 5/5: ${HOLDER} logs in to redeem the offer for her Airline Ticket"
+  _run_editable "${OID4VC}" vc redeem --from-offer
+}
 
 do_passport() {
   local credential_identifier="natural_person_${VC_FMT}_0000"
@@ -80,6 +122,7 @@ main() {
     echo "  c - Show verifiable credentials"
     echo "  f - Switch VC format (jwt/sd)"
     echo "  1 - Get a passport credential"
+    echo "  2 - Book a flight and get a ticket"
     echo "  q - Quit"
     echo
     read -r "choice?  Choose an option [${next}]: "
@@ -89,7 +132,8 @@ main() {
       c) do_show_vcs || true ;;
       o) do_show_offers || true ;;
       f) if [[ "${VC_FMT}" == "jwt" ]]; then VC_FMT="sd"; else VC_FMT="jwt"; fi ;;
-      1) do_passport && next="q" || true ;;
+      1) do_passport && next="2" || true ;;
+      2) do_booking && next="q" || true ;;
       q) echo; echo "  Bye."; break ;;
       *) echo "  Invalid option." ;;
     esac
@@ -98,13 +142,14 @@ main() {
 
 # Internal -------------------------------------------------------------------------------------------------------------
 
-# Formats a command for display, as "oid4vc ...", quoting an argument —
-# or an --option=value argument's value — only where the shell needs it.
+# Formats a command for display — the oid4vc CLI as "oid4vc ..." — quoting
+# an argument, or a name=value argument's value, only where the shell
+# needs it.
 _format_cmd() {
-  local display="oid4vc"
+  local display="${1:t}"
   shift
   for arg in "$@"; do
-    if [[ "${arg}" == --*=* ]]; then
+    if [[ "${arg}" == *=* ]]; then
       display+=" ${arg%%=*}=${(q-)${arg#*=}}"
     else
       display+=" ${(q-)arg}"
@@ -151,6 +196,17 @@ _run_editable() {
   eval "${cmd/#oid4vc /${OID4VC} }"
 }
 
+# Logs in to Vault as the given userpass user, keeping the token in this
+# script's environment only.
+_vault_login() {
+  echo
+  echo "  \$ vault login -method=userpass username=$1"
+  echo
+  VAULT_TOKEN="$(vault login -token-only -method=userpass username="$1" password="${PASSWORD}")" || return 1
+  export VAULT_TOKEN
+  echo "  Logged in to ${VAULT_ADDR} as $1"
+}
+
 # Shows a command, then runs it as is.
 _run_headless() {
   echo
@@ -178,7 +234,7 @@ _start_issuer() {
 
 # ----------------------------------------------------------------------------------------------------------------------
 
-if [[ "${1:-}" == "--restart" ]]; then
+if [[ "${1:-}" == "--reset" ]]; then
   _reset_wallet
   shift
 fi

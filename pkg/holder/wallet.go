@@ -304,7 +304,7 @@ func (w *Wallet) Login(clientId, scope string, browser bool, password string) er
 		return fmt.Errorf("headless login requires a username")
 	}
 
-	username, token, authDetails, err := w.authorizationCodeLogin(w.username, clientId, scope, "", browser, password)
+	username, token, authDetails, err := w.authorizationCodeLogin(w.username, clientId, scope, nil, "", browser, password)
 	if err != nil {
 		return err
 	}
@@ -386,12 +386,13 @@ func (w *Wallet) activeSession() (*Connection, error) {
 }
 
 // authorizationCodeLogin logs in against h's issuer via the Authorization
-// Code grant at clientId, requesting scope plus "openid" and "profile" and
-// passing issuerState when non-empty — headlessly as username with
+// Code grant at clientId, requesting scope plus "openid" and "profile",
+// and the credentials authorizationDetails names when non-empty, passing
+// issuerState when non-empty — headlessly as username with
 // password, or via the system browser with browser set — and exchanges the
 // resulting code for tokens. Returns the logged-in user: the verified
 // id_token's preferred_username, which must match username when set.
-func (w *Wallet) authorizationCodeLogin(username, clientId, scope, issuerState string, browser bool, password string) (string, *Token, []protocol.AuthorizationDetail, error) {
+func (w *Wallet) authorizationCodeLogin(username, clientId, scope string, authorizationDetails []protocol.AuthorizationDetail, issuerState string, browser bool, password string) (string, *Token, []protocol.AuthorizationDetail, error) {
 	if w.issuer.RedirectUri == "" {
 		return "", nil, nil, fmt.Errorf("issuer %q has no redirectUri configured", w.issuer.Alias)
 	}
@@ -405,6 +406,7 @@ func (w *Wallet) authorizationCodeLogin(username, clientId, scope, issuerState s
 	authRequest := protocol.NewAuthorizationRequest(metadata.AuthorizationEndpoint, clientId).
 		WithRedirectUri(w.issuer.RedirectUri).
 		WithScope(loginScope(scope)).
+		WithAuthorizationDetails(authorizationDetails...).
 		WithIssuerState(issuerState)
 	browserLogin := NewBrowserLogin(authRequest)
 	var code string
@@ -478,9 +480,10 @@ func (w *Wallet) issueCredential(conn *Connection, holderKey jose.JSONWebKey, ac
 }
 
 // redeemAuthorizationCode logs username in for offer's authorization_code
-// grant: requesting the scope h's issuer publishes for the offer's first
-// credential configuration, and passing the grant's issuer_state. The
-// login fails if the issuer authenticates anyone but username.
+// grant: requesting the offer's first credential configuration by the
+// scope h's issuer publishes for it — or by authorization_details, when it
+// publishes none — and passing the grant's issuer_state. The login fails
+// if the issuer authenticates anyone but username.
 func (w *Wallet) redeemAuthorizationCode(username, clientId string, offer *protocol.CredentialOffer, browser bool, password string) (*Token, []protocol.AuthorizationDetail, error) {
 	if !browser && password == "" {
 		return nil, nil, fmt.Errorf("authorization_code offer requires a login as %q; pass a password or use the browser", username)
@@ -492,11 +495,15 @@ func (w *Wallet) redeemAuthorizationCode(username, clientId string, offer *proto
 	}
 	configId := offer.CredentialConfigurationIds[0]
 	config, ok := metadata.CredentialConfigurationsSupported[configId]
-	if !ok || config.Scope == "" {
-		return nil, nil, fmt.Errorf("issuer %q publishes no scope for credential configuration %q", w.issuer.Alias, configId)
+	if !ok {
+		return nil, nil, fmt.Errorf("issuer %q publishes no credential configuration %q", w.issuer.Alias, configId)
+	}
+	var authorizationDetails []protocol.AuthorizationDetail
+	if config.Scope == "" {
+		authorizationDetails = append(authorizationDetails, protocol.NewAuthorizationDetail(protocol.AuthorizationDetailTypeOpenIdCredential, configId, nil))
 	}
 
-	_, token, authDetails, err := w.authorizationCodeLogin(username, clientId, config.Scope, offer.Grants.AuthorizationCode.IssuerState, browser, password)
+	_, token, authDetails, err := w.authorizationCodeLogin(username, clientId, config.Scope, authorizationDetails, offer.Grants.AuthorizationCode.IssuerState, browser, password)
 	return token, authDetails, err
 }
 

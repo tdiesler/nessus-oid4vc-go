@@ -17,6 +17,22 @@ import (
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/vault"
 )
 
+// TestAirlineTicketNotGrantedByScope logs alice in with every scope that
+// could plausibly name a ticket, and confirms the token grants no ticket
+// configuration: those are granted by no scope, so they issue only through
+// a credential offer.
+func TestAirlineTicketNotGrantedByScope(t *testing.T) {
+	oauth, err := NewOAuthClient()
+	require.NoError(t, err)
+	oauth.WithScope("airline_ticket airline_ticket_sd airline_ticket_jwt natural_person")
+
+	token := loginAs(t, oauth, co.UserAlice)
+	require.NotEmpty(t, token.AuthorizationDetails)
+	for _, detail := range token.AuthorizationDetails {
+		require.NotContains(t, detail.CredentialConfigurationId, "airline_ticket")
+	}
+}
+
 // TestAuthorizedCredentialConfigurationId checks the Credential Endpoint's
 // authorization barrier: an access token may resolve a
 // credential_configuration_id for a credential_identifier its own

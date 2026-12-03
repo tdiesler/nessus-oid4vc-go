@@ -25,8 +25,9 @@ func TestAuthorizationErrorResponseToRedirectUrl(t *testing.T) {
 }
 
 // TestAuthorizationRequestToRequestUrl confirms ToRequestUrl always renders
-// client_id and response_type, and renders redirect_uri, scope, state, and
-// issuer_state only when set.
+// client_id and response_type, and renders redirect_uri, scope, state,
+// issuer_state, and authorization_details — as its JSON array — only when
+// set.
 func TestAuthorizationRequestToRequestUrl(t *testing.T) {
 	minimal := NewAuthorizationRequest("https://issuer.test/authorize", "client")
 	requestUrl, err := url.Parse(minimal.ToRequestUrl())
@@ -38,16 +39,18 @@ func TestAuthorizationRequestToRequestUrl(t *testing.T) {
 		WithRedirectUri("http://localhost:8400/callback").
 		WithScope("natural_person openid profile").
 		WithState("xyz").
-		WithIssuerState("secret:offer")
+		WithIssuerState("secret:offer").
+		WithAuthorizationDetails(NewAuthorizationDetail(AuthorizationDetailTypeOpenIdCredential, "airline_ticket_sd", nil))
 	requestUrl, err = url.Parse(full.ToRequestUrl())
 	require.NoError(t, err)
 	require.Equal(t, url.Values{
-		"client_id":     {"client"},
-		"response_type": {"code"},
-		"redirect_uri":  {"http://localhost:8400/callback"},
-		"scope":         {"natural_person openid profile"},
-		"state":         {"xyz"},
-		"issuer_state":  {"secret:offer"},
+		"client_id":             {"client"},
+		"response_type":         {"code"},
+		"redirect_uri":          {"http://localhost:8400/callback"},
+		"scope":                 {"natural_person openid profile"},
+		"state":                 {"xyz"},
+		"issuer_state":          {"secret:offer"},
+		"authorization_details": {`[{"type":"openid_credential","credential_configuration_id":"airline_ticket_sd"}]`},
 	}, requestUrl.Query())
 }
 
