@@ -50,15 +50,19 @@ Issuer Signing Key"]
 
 Confirmed defaults for the first working slice:
 
-- **Credential format**: dc+sd-jwt
-- **Issuance flow**: pre-authorized code
+- **Credential formats**: dc+sd-jwt, jwt_vc_json
+- **Issuance flows**: authorization code, pre-authorized code
 - **Subject mapping**: Vault Identity Entity => Credential Subject
 
 Deferred to later milestones:
 
 - OID4VP verifier
-- Authorization Code Flow
 - Any actual Vault plugin work
+
+## Demo
+
+The [Airport Demo](demo/airport/README.md) walks a passenger from booking through check-in to the boarding gate,
+using credentials issued by the vault issuer.
 
 ## Status
 
