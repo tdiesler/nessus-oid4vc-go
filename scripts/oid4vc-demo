@@ -1,0 +1,200 @@
+#!/bin/zsh
+
+# Interactive airport demo (see demo/airport/README.md): walks the holder
+# through each step's oid4vc commands against the vault issuer, letting
+# every command be edited before it runs. Depends on the state
+# scripts/vault-setup creates.
+#
+# Usage: scripts/oid4vc-demo [--restart]
+#
+#   --restart  drop the holder's credentials, offers, and sessions from its
+#              vault wallet (keys are kept) before starting
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+OID4VC="${PROJECT_DIR}/bin/oid4vc"
+
+export NESSUS_OID4VC_HOME="${PROJECT_DIR}"
+
+# Ties a server this script starts to this script's process, also from
+# within a command substitution's subshell.
+export NESSUS_OID4VC_CALLER_PID="$$"
+
+ISSUER="vault"
+WALLET_FILE="${PROJECT_DIR}/.config/wallet.${ISSUER}.json"
+
+# Holder persona, fixed by scripts/vault-setup.
+HOLDER="alice"
+
+VC_FMT="jwt"
+next="1"
+
+# Menu Actions ---------------------------------------------------------------------------------------------------------
+
+do_passport() {
+  local credential_identifier="natural_person_${VC_FMT}_0000"
+
+  echo
+  if _has_session "${credential_identifier}"; then
+    echo "  Step 1/2: ${HOLDER} is already logged in with the natural_person scope"
+  else
+    echo "  Step 1/2: ${HOLDER} logs in, asking for the natural_person scope"
+    _run_editable "${OID4VC}" login \
+      --user="${HOLDER}" \
+      --scope=natural_person \
+      --browser || return 1
+  fi
+
+  echo
+  echo "  Step 2/2: ${HOLDER} fetches her Passport, issued from her own Vault data"
+  _run_editable "${OID4VC}" vc get \
+    --user="${HOLDER}" \
+    --credential-identifier="${credential_identifier}"
+}
+
+do_show_offers() {
+  echo
+  echo "  Show held credential offers"
+  _run_headless "${OID4VC}" show offers
+}
+
+do_show_vcs() {
+  echo
+  echo "  Show stored verifiable credentials"
+  _run_headless "${OID4VC}" show vcs
+}
+
+main() {
+  while true; do
+    local vc_fmt_label="jwt_vc_json"
+    if [[ "${VC_FMT}" == "sd" ]]; then vc_fmt_label="dc+sd-jwt"; fi
+
+    echo
+    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+    echo "  OID4VC Airport Demo              [${vc_fmt_label}]"
+    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+    echo
+    echo "  o - Show credential offers"
+    echo "  c - Show verifiable credentials"
+    echo "  f - Switch VC format (jwt/sd)"
+    echo "  1 - Get a passport credential"
+    echo "  q - Quit"
+    echo
+    read -r "choice?  Choose an option [${next}]: "
+    choice="${choice:-${next}}"
+
+    case "${choice}" in
+      c) do_show_vcs || true ;;
+      o) do_show_offers || true ;;
+      f) if [[ "${VC_FMT}" == "jwt" ]]; then VC_FMT="sd"; else VC_FMT="jwt"; fi ;;
+      1) do_passport && next="q" || true ;;
+      q) echo; echo "  Bye."; break ;;
+      *) echo "  Invalid option." ;;
+    esac
+  done
+}
+
+# Internal -------------------------------------------------------------------------------------------------------------
+
+# Formats a command for display, as "oid4vc ...", quoting an argument —
+# or an --option=value argument's value — only where the shell needs it.
+_format_cmd() {
+  local display="oid4vc"
+  shift
+  for arg in "$@"; do
+    if [[ "${arg}" == --*=* ]]; then
+      display+=" ${arg%%=*}=${(q-)${arg#*=}}"
+    else
+      display+=" ${(q-)arg}"
+    fi
+  done
+  echo "${display}"
+}
+
+# Drops the sessions from the holder's wallet.
+_drop_sessions() {
+  _edit_wallet '.users[]? |= del(.authorization_details, .token)'
+}
+
+# Applies a jq filter to the holder's wallet file, if there is one.
+_edit_wallet() {
+  if [[ -f "${WALLET_FILE}" ]]; then
+    jq "$1" "${WALLET_FILE}" > "${WALLET_FILE}.tmp" && mv "${WALLET_FILE}.tmp" "${WALLET_FILE}"
+  fi
+}
+
+# Reports whether the holder's wallet holds a session granting the given
+# credential identifier.
+_has_session() {
+  jq -e --arg user "${HOLDER}" --arg id "$1" \
+    '.users[$user] | .token != null and any(.authorization_details[]?.credential_identifiers[]?; . == $id)' \
+    "${WALLET_FILE}" >/dev/null 2>&1
+}
+
+# Drops the holder's credentials, offers, and sessions from its wallet,
+# keeping its keys.
+_reset_wallet() {
+  _edit_wallet '.users[]? |= del(.credentials, .credentialOfferUri, .credentialOffer, .authorization_details, .token)'
+  echo "Wallet reset (offers, credentials, sessions; keys preserved)"
+}
+
+# Shows a command for editing, then runs the edited command.
+_run_editable() {
+  local cmd="$(_format_cmd "$@")"
+
+  echo
+  vared -p "  \$ " cmd
+  echo
+
+  eval "${cmd/#oid4vc /${OID4VC} }"
+}
+
+# Shows a command, then runs it as is.
+_run_headless() {
+  echo
+  echo "  \$ $(_format_cmd "$@")"
+  echo
+  "$@"
+}
+
+# The vault issuer's sessions live in its process' memory, so the demo's
+# steps share one: an already running issuer, or one started here. Returns
+# 1 when it reuses an already running one, which this script then leaves
+# running.
+_start_issuer() {
+  local output
+  if output="$("${OID4VC}" server start 2>&1)"; then
+    echo "${output}"
+  elif [[ "${output}" == *"already running"* ]]; then
+    echo "Using the already running OID4VCI Server"
+    return 1
+  else
+    echo "${output}" >&2
+    exit 1
+  fi
+}
+
+# ----------------------------------------------------------------------------------------------------------------------
+
+if [[ "${1:-}" == "--restart" ]]; then
+  _reset_wallet
+  shift
+fi
+
+# The demo's commands run against the holder's default issuer.
+if ! jq -e '.default == true' "${WALLET_FILE}" >/dev/null 2>&1; then
+  echo "The demo needs '${ISSUER}' as the holder's default issuer (see oid4vc switch issuer)" >&2
+  exit 1
+fi
+
+# A zsh EXIT trap set inside a function fires when that function returns,
+# so the issuer this script starts is stopped from here, on script exit.
+# Sessions the wallet holds can't belong to an issuer started here, so
+# they're dropped.
+if _start_issuer; then
+  trap '"${OID4VC}" server stop' EXIT
+  _drop_sessions
+fi
+main

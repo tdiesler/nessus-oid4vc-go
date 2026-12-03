@@ -237,7 +237,8 @@ func TestVcRedeemVaultOffer(t *testing.T) {
 // TestVcRedeemVaultPreAuthOffer drives the pre-authorized_code offer flow
 // against the vault issuer end to end, for each claims accessor: max
 // creates a pre-authorized offer bound to alice — of natural_person_sd
-// (kv) with a tx_code, of natural_person_jwt (entity) without — which
+// (kv) with a tx_code, of oid4vci.TestEntityCredentialConfigurationId
+// (entity) without — which
 // alice's wallet fetches and redeems with vc redeem --from-offer, no
 // login involved. That must store a freshly issued credential and an
 // anonymous session for alice, make her current, and remove the offer;
@@ -253,7 +254,7 @@ func TestVcRedeemVaultPreAuthOffer(t *testing.T) {
 		txCode       bool
 	}{
 		{credConfigId: "natural_person_sd", txCode: true},
-		{credConfigId: "natural_person_jwt", txCode: false},
+		{credConfigId: oid4vci.TestEntityCredentialConfigurationId, txCode: false},
 	} {
 		t.Run(c.credConfigId, func(t *testing.T) {
 			clearOffers(t, iss)

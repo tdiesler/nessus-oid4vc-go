@@ -10,6 +10,33 @@ import (
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/holder"
 )
 
+// TestEntityCredentialConfigurationId names the jwt_vc_json credential
+// configuration AddTestEntityCredentialConfiguration adds, whose claims
+// come from the subject's Identity entity metadata.
+const TestEntityCredentialConfigurationId = "natural_person_entity_jwt"
+
+// AddTestEntityCredentialConfiguration adds the credential configuration
+// TestEntityCredentialConfigurationId names to this process' AppConfig,
+// unless it is already there. It's called before StartTestIssuer, so the
+// entity claims mapper has a configuration to issue through.
+func AddTestEntityCredentialConfiguration() error {
+	cfg, err := co.GetAppConfig()
+	if err != nil {
+		return err
+	}
+	if _, ok := cfg.CredentialConfigurationById(TestEntityCredentialConfigurationId); ok {
+		return nil
+	}
+	cfg.CredentialConfigurations = append(cfg.CredentialConfigurations, co.CredentialConfig{
+		Id:           TestEntityCredentialConfigurationId,
+		Format:       "jwt_vc_json",
+		Vct:          "NaturalPerson",
+		Claims:       []string{"id", "email", "firstName", "familyName"},
+		ClaimsMapper: co.ClaimsMapperConfig{Type: co.ClaimsMapperEntity},
+	})
+	return nil
+}
+
 // StartTestIssuer constructs and starts a CredentialIssuer for issuer,
 // bound to addr.
 func StartTestIssuer(addr string) (*CredentialIssuer, error) {

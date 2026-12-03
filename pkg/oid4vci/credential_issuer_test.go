@@ -250,10 +250,10 @@ func TestPreAuthorizedCodeRedemption(t *testing.T) {
 }
 
 // TestPreAuthorizedCodeWithClient has max create a pre-authorized_code
-// offer of natural_person_jwt (entity claims accessor) for alice, without
-// a tx_code, and redeems it as the registered client: the session is bound
-// to the client, so the credential issues with a key proof naming it, and
-// the minted token can read alice's entity metadata.
+// offer of TestEntityCredentialConfigurationId (entity claims accessor) for
+// alice, without a tx_code, and redeems it as the registered client: the
+// session is bound to the client, so the credential issues with a key proof
+// naming it, and the minted token can read alice's entity metadata.
 func TestPreAuthorizedCodeWithClient(t *testing.T) {
 	cfg, err := co.GetAppConfig()
 	require.NoError(t, err)
@@ -261,7 +261,7 @@ func TestPreAuthorizedCodeWithClient(t *testing.T) {
 	require.NoError(t, err)
 	maxToken := loginAs(t, oauth, co.UserMax)
 
-	offerURI, err := oauth.CreateCredentialOffer(maxToken.AccessToken, "natural_person_jwt", co.UserAlice, true, false)
+	offerURI, err := oauth.CreateCredentialOffer(maxToken.AccessToken, TestEntityCredentialConfigurationId, co.UserAlice, true, false)
 	require.NoError(t, err)
 	require.Empty(t, offerURI.TxCode)
 	offer, err := oauth.FetchCredentialOffer(offerURI.Nonce)
@@ -275,7 +275,7 @@ func TestPreAuthorizedCodeWithClient(t *testing.T) {
 	require.NoError(t, err)
 	nonce, err := oauth.FetchNonce()
 	require.NoError(t, err)
-	vc, err := oauth.FetchCredential(token.AccessToken, "natural_person_jwt_0000", buildTestKeyProof(t, holderKey, cfg.OidcClient, testIssuer, nonce))
+	vc, err := oauth.FetchCredential(token.AccessToken, TestEntityCredentialConfigurationId+"_0000", buildTestKeyProof(t, holderKey, cfg.OidcClient, testIssuer, nonce))
 	require.NoError(t, err)
 
 	parts := strings.Split(vc, ".")

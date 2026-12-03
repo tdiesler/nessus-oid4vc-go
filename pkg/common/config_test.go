@@ -19,7 +19,7 @@ func TestAppConfigLoading(t *testing.T) {
 	claims := []string{"id", "email", "firstName", "familyName"}
 	require.Equal(t, []CredentialConfig{
 		{Id: "natural_person_sd", Format: "dc+sd-jwt", Vct: "NaturalPerson", Claims: claims, ClaimsMapper: ClaimsMapperConfig{Type: ClaimsMapperKv, Path: "subjects/{subject}/natural_person"}},
-		{Id: "natural_person_jwt", Format: "jwt_vc_json", Vct: "NaturalPerson", Claims: claims, ClaimsMapper: ClaimsMapperConfig{Type: ClaimsMapperEntity}},
+		{Id: "natural_person_jwt", Format: "jwt_vc_json", Vct: "NaturalPerson", Claims: claims, ClaimsMapper: ClaimsMapperConfig{Type: ClaimsMapperKv, Path: "subjects/{subject}/natural_person"}},
 	}, cfg.CredentialConfigurations)
 	require.Equal(t, []ScopeConfig{
 		{Name: "natural_person", CredentialConfigurationIds: []string{"natural_person_sd", "natural_person_jwt"}},

@@ -20,7 +20,8 @@ CredentialConfigurations:
     Vct: NaturalPerson
     Claims: [id, email, firstName, familyName]
     ClaimsMapper:
-      Type: entity
+      Type: kv
+      Path: subjects/{subject}/natural_person
 
 Scopes:
   - Name: natural_person

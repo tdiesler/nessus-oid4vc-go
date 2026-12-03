@@ -37,6 +37,11 @@ func TestMain(m *testing.M) {
 	_ = os.Setenv("NESSUS_OID4VC_OID4VCI_ADDR", testOid4vciAddr)
 	_ = os.Setenv("NESSUS_OID4VC_VAULT_REDIRECTURI", testRedirectUri)
 
+	if err := oid4vci.AddTestEntityCredentialConfiguration(); err != nil {
+		co.ErrorE(err)
+		os.Exit(1)
+	}
+
 	as, err := oid4vci.StartTestIssuer("http://" + testOid4vciAddr)
 	if err != nil {
 		co.ErrorE(err)

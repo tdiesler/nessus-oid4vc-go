@@ -78,7 +78,7 @@ current as new conventions get established.
   Code** issuance flow, and **1:1** Vault Identity entity to credential
   subject mapping.
 - The wallet CLI is split into `pkg/cmd` (the command-tree library) and
-  `pkg/oid4vc` (the `main` binary wiring it up) — not one combined package.
+  `pkg/cmd/oid4vc` (the `main` binary wiring it up) — not one combined package.
 - Wire types shared across packages live in `pkg/protocol`, defined once:
   types a spec defines (OAuth 2.0, OIDC, OID4VCI, ...) cite the spec
   section(s) they implement in their doc comments; shared protocol types

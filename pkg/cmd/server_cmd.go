@@ -179,7 +179,7 @@ func (o *ServerStartOpts) Run() error {
 		default:
 		}
 		if serverAnswers(cfg.Oid4vciAddr) {
-			co.InfoF("OID4VCI Server started with PID %d on %s", server.Process.Pid, cfg.Oid4vciAddr)
+			co.InfoF("OID4VCI Server started on %s", cfg.Oid4vciAddr)
 			return nil
 		}
 		time.Sleep(250 * time.Millisecond)
@@ -234,7 +234,7 @@ func (o *ServerStopOpts) Run() error {
 	}
 
 	_ = os.Remove(serverFile("oid4vc-server.pid"))
-	co.InfoF("OID4VCI Server with PID %d stopped", pid)
+	co.InfoF("OID4VCI Server stopped")
 	return nil
 }
 
