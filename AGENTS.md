@@ -206,13 +206,15 @@ current as new conventions get established.
 - Plain, fast, in-process unit tests with no external dependency (e.g. the
   pre-authorized-code store's expiry/single-use logic) stay as such — not
   everything needs Vault or Keycloak.
-- The agent may access the local dev Vault and Keycloak instances directly
-  (CLI, curl, Go tests) and is expected to for anything above — be
-  practical about it, including the token overhead of doing so. Flag it
-  rather than dumping a verbose response when output would be expensive to
-  process. Docker, Kubernetes, or any other live/deployed service beyond
-  these two local dev instances stays off-limits per the user's global
-  instructions.
+- The agent may access the local dev Vault, Keycloak, and Postgres
+  instances directly (CLI, curl, psql, Go tests) and is expected to for
+  anything above — be practical about it, including the token overhead of
+  doing so. Flag it rather than dumping a verbose response when output
+  would be expensive to process. Postgres is reached through its NodePort
+  only, and only this project's own databases are touched (never
+  Keycloak's). Docker, Kubernetes, or any other live/deployed service
+  beyond these three local dev instances stays off-limits per the user's
+  global instructions.
 - Keycloak-dependent tests fail (not skip) when `.config/wallet.keycloak.json`
   isn't present, the same as Vault tests fail when Vault isn't reachable:
   both are assumed to be set up (`scripts/vault-setup` /
