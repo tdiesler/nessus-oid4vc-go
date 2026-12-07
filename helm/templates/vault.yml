@@ -1,7 +1,69 @@
 {{- with .Values.deployments.vault }}
 ---
 
-# Vault StatefulSet (dev mode — in-memory storage, not for production)
+# Vault PVC (integrated storage)
+#
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: vault-pvc
+  annotations:
+    "helm.sh/resource-policy": keep
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 100Mi
+---
+
+# Vault server config and startup script (integrated storage)
+#
+# The startup script runs the server, and unseals it once it answers when
+# it's initialized and an unseal key is configured.
+#
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: vault-config
+data:
+  vault.hcl: |
+    storage "raft" {
+      path    = "/vault/data"
+      node_id = "vault-0"
+    }
+    listener "tcp" {
+      address     = "0.0.0.0:8200"
+      tls_disable = true
+    }
+    api_addr      = "http://vault:8200"
+    cluster_addr  = "http://127.0.0.1:8201"
+    disable_mlock = true
+    ui            = true
+  start.sh: |
+    #!/bin/sh
+    vault server -config=/vault/config/vault.hcl &
+    pid=$!
+    trap 'kill -TERM $pid' TERM INT
+
+    # Wait until the server answers: exit code 0 unsealed, 2 sealed, 1 error
+    while true; do
+      vault status >/dev/null 2>&1
+      rc=$?
+      [ $rc -ne 1 ] && break
+      sleep 1
+    done
+
+    # Unseal when initialized and sealed
+    if [ $rc -eq 2 ] && [ -n "$UNSEAL_KEY" ] && vault status -format=json | grep -q '"initialized": true'; then
+      vault operator unseal "$UNSEAL_KEY" >/dev/null && echo "Vault unsealed"
+    fi
+    wait $pid
+---
+
+# Vault StatefulSet
+#
+# A regular server with integrated storage on a retained volume.
 #
 apiVersion: apps/v1
 kind: StatefulSet
@@ -20,16 +82,38 @@ spec:
         app.kubernetes.io/managed-by: Helm
         app.kubernetes.io/release: {{ $.Release.Name }}
     spec:
+
+      # The image runs Vault as its non-root vault user (uid 100), which
+      # must own the storage volume
+      securityContext:
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+      initContainers:
+        - name: prepare-vault-data
+          image: {{ .image }}:{{ .version }}
+          imagePullPolicy: {{ .pullPolicy }}
+          command: [ "sh", "-ec", "chown 100:1000 /vault/data && chmod 0700 /vault/data" ]
+          securityContext:
+            runAsUser: 0
+            runAsGroup: 0
+          volumeMounts:
+            - name: vault-storage
+              mountPath: /vault/data
       containers:
         - name: vault
           image: {{ .image }}:{{ .version }}
           imagePullPolicy: {{ .pullPolicy }}
-          command: [ "vault", "server", "-dev", "-dev-listen-address=0.0.0.0:8200" ]
+          command: [ "sh", "/vault/config/start.sh" ]
           env:
-            - name: VAULT_DEV_ROOT_TOKEN_ID
-              valueFrom: { secretKeyRef: { name: vault-secret, key: ROOT_TOKEN } }
+            - name: UNSEAL_KEY
+              valueFrom: { secretKeyRef: { name: vault-secret, key: UNSEAL_KEY, optional: true } }
             - name: VAULT_ADDR
               value: "http://127.0.0.1:8200"
+          volumeMounts:
+            - name: vault-config
+              mountPath: /vault/config
+            - name: vault-storage
+              mountPath: /vault/data
           ports:
             - containerPort: 8200
           readinessProbe:
@@ -42,12 +126,20 @@ spec:
             timeoutSeconds: 5
           livenessProbe:
             httpGet:
-              path: /v1/sys/health?standbyok=true
+              # A sealed or uninitialized server is alive
+              path: /v1/sys/health?standbyok=true&sealedcode=200&uninitcode=200
               port: 8200
             initialDelaySeconds: 10
             periodSeconds: 10
             failureThreshold: 12
             timeoutSeconds: 5
+      volumes:
+        - name: vault-config
+          configMap:
+            name: vault-config
+        - name: vault-storage
+          persistentVolumeClaim:
+            claimName: vault-pvc
 ---
 
 # Vault Service

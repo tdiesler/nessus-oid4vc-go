@@ -8,4 +8,4 @@ run-server:
 	go run ./pkg/cmd/oid4vc server run
 
 upgrade:
-	helm upgrade --kube-context=$(KUBE_CONTEXT) --install nessus-vault ./helm -f ./helm/values-vault.yaml
+	helm upgrade --kube-context=$(KUBE_CONTEXT) --install nessus-services ./helm -f ./helm/values-services.yaml

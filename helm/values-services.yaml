@@ -1,0 +1,30 @@
+#
+# helm upgrade --kube-context=rancher-desktop --install nessus-services ./helm -f ./helm/values-services.yaml
+
+environment: dev
+
+deployments:
+
+  # SQL Service
+  #
+  postgres:
+    version: 17.4
+    nodePort: 30543
+
+  # Keycloak Service
+  #
+  keycloak:
+    imagePrefix: ""
+    image: "keycloak"
+    version: latest
+    nodePort: 30800
+    realm: oid4vci
+    pullPolicy: IfNotPresent
+
+  # Vault Service (integrated storage)
+  #
+  vault:
+    image: "hashicorp/vault"
+    version: "latest"
+    nodePort: 30820
+    pullPolicy: IfNotPresent

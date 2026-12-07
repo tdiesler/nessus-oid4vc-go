@@ -1,3 +1,6 @@
 .idea
 .config/
 workspace/
+
+# Locally generated keys and keystores (scripts/create-signing-keystore)
+.secret/
