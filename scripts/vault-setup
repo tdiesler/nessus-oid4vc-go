@@ -69,14 +69,6 @@ vault secrets disable secret >/dev/null 2>&1 || true
 echo "Resetting userpass auth method ..."
 vault auth disable userpass >/dev/null 2>&1 || true
 
-echo "Resetting token role 'preauth-code' ..."
-vault delete auth/token/roles/preauth-code >/dev/null 2>&1 || true
-
-echo "Resetting per-subject claims mapper policies ..."
-for p in $(vault policy list -format=json 2>/dev/null | jq -r '.[] | select(startswith("kv-mapper-") or startswith("entity-mapper-"))'); do
-  vault policy delete "${p}" >/dev/null 2>&1 || true
-done
-
 echo "Resetting OIDC provider 'oid4vc' ..."
 vault delete identity/oidc/provider/oid4vc >/dev/null 2>&1 || true
 
@@ -87,7 +79,7 @@ echo "Resetting OIDC key 'oid4vci' ..."
 vault delete identity/oidc/key/oid4vci >/dev/null 2>&1 || true
 
 echo "Resetting identity groups ..."
-for group in holders issuers airline-staff checkin-staff; do
+for group in holders issuers gov-staff airline-staff checkin-staff; do
   vault delete "identity/group/name/${group}" >/dev/null 2>&1 || true
 done
 
@@ -130,37 +122,14 @@ path "secret/data/subjects/{{identity.entity.name}}/*" {
 }
 EOF
 
-# Pre-authorized codes (issue #13's delegated minting): an offer creator
-# can mint a code for a subject without ever holding read access to that
-# subject's claims, and without Vault trying (and failing, see #5's
-# history with `allowed_entity_aliases`) to bind a new token to the
-# subject's existing entity. Minted tokens have no entity, so instead of
-# templated policies they carry literal per-subject claims mapper policies
-# (`kv-mapper-<username>-<type>`, `entity-mapper-<username>`, written in
-# create_user below) — only the one the offered configuration's mapper
-# needs. The `preauth-code` token role scopes which policies are ever
-# grantable through it (`allowed_policies_glob`); the creator only needs
-# the right to invoke that role (`preauth-code-create`), not the policies
-# themselves. Minting is `vault write -wrap-ttl=...
-# auth/token/create/preauth-code policies=kv-mapper-alice-natural_person`;
-# the wrapping token is the pre-authorized code, and redemption is an
-# unwrap: a real Vault token scoped to exactly that one subject's claims,
-# with Vault itself handling single-use/TTL/opacity.
+# Pre-authorized codes: the issuer reads the offered claims with the offer
+# creator's own token and response-wraps that snapshot at
+# sys/wrapping/wrap, which Vault's default policy allows any token; the
+# wrapping token is the pre-authorized code, and redemption an unwrap, with
+# Vault handling single-use/TTL/opacity. Whoever offers a credential
+# pre-authorized must therefore be able to read what they offer — no
+# per-subject objects are involved.
 #
-echo "Writing policy 'preauth-code-create' ..."
-vault policy write preauth-code-create - >/dev/null <<'EOF'
-path "auth/token/create/preauth-code" {
-  capabilities = ["create", "update"]
-}
-EOF
-
-echo "Writing token role 'preauth-code' ..."
-vault write auth/token/roles/preauth-code \
-  allowed_policies_glob="kv-mapper-*,entity-mapper-*" \
-  orphan=true \
-  token_type=service \
-  explicit_max_ttl=1h >/dev/null
-
 # Credential offer creation: the issuer service asks Vault, with the
 # caller's own token, for its capabilities on
 # oid4vci/offers/<target-user>/<credential-configuration-id> and requires
@@ -203,15 +172,14 @@ vault write identity/oidc/provider/oid4vc \
 
 # Identity groups: users get their policies through their entity's group
 # memberships, not per user. Holders read their own records through the
-# templated self policies; issuers create credential offers, including
-# pre-authorized codes. Onboarding an organization adds its own groups and
-# policies below.
+# templated self policies; issuers create credential offers. Onboarding an
+# organization adds its own groups and policies below.
 #
 echo "Creating identity group 'holders' ..."
 vault write identity/group name=holders policies="kv-mapper-self" >/dev/null
 
 echo "Creating identity group 'issuers' ..."
-vault write identity/group name=issuers policies="credential-offer-create,preauth-code-create" >/dev/null
+vault write identity/group name=issuers policies="credential-offer-create" >/dev/null
 
 # Functions ------------------------------------------------------------------------------------------------------------
 
@@ -286,20 +254,6 @@ create_user() {
       familyName="${family_name}" \
       email="${email}" \
       id="${username}" >/dev/null
-
-    echo "Writing policy 'kv-mapper-${username}-natural_person' ..."
-    vault policy write "kv-mapper-${username}-natural_person" - >/dev/null <<EOF
-path "secret/data/subjects/${username}/natural_person" {
-  capabilities = ["read"]
-}
-EOF
-
-    echo "Writing policy 'entity-mapper-${username}' ..."
-    vault policy write "entity-mapper-${username}" - >/dev/null <<EOF
-path "identity/entity/name/${username}" {
-  capabilities = ["read"]
-}
-EOF
   fi
 }
 
@@ -322,10 +276,30 @@ decode_jwt_payload() {
 create_user "${ROLE_HOLDER}" "alice" "Alice" "Wonderland" "alice@email.com"
 
 #
-# Issuer persona: Max, who creates credential offers, including
-# pre-authorized codes, for holders.
+# Issuer persona: Max, who creates credential offers for holders.
 #
 create_user "${ROLE_ISSUER}" "max" "Max" "Mustermann" "max@email.com"
+
+# Government onboarding ------------------------------------------------------------------------------------------------
+
+# Government staff read citizens' passport data — their natural_person
+# records and Identity entities — which lets them offer it pre-authorized.
+#
+echo "Writing policy 'gov-passport-read' ..."
+vault policy write gov-passport-read - >/dev/null <<'EOF'
+path "secret/data/subjects/+/natural_person" {
+  capabilities = ["read"]
+}
+path "identity/entity/name/*" {
+  capabilities = ["read"]
+}
+EOF
+
+echo "Creating identity group 'gov-staff' ..."
+vault write identity/group name=gov-staff policies="gov-passport-read" >/dev/null
+
+echo "Adding 'max' to identity group 'gov-staff' ..."
+add_group_member gov-staff "$(vault read -field=id identity/entity/name/max)"
 
 # Airline onboarding ---------------------------------------------------------------------------------------------------
 

@@ -208,11 +208,12 @@ func (ci *CredentialIssuer) CompleteLogin(clientId, redirectUri, scope, issuerSt
 // the caller's own Vault token must hold "create" on
 // vault.OfferPermissionPath(targetUser, credentialConfigurationId). Without
 // preAuth, the offer carries an authorization_code grant. With preAuth, it
-// carries a pre-authorized_code grant instead, its code created by the
-// configuration's claims accessor with the caller's Vault token (see
-// CredentialClaimsAccessor.PreAuthorizedCode); with txCode, redeeming it
-// also requires a generated transaction code, returned in the
-// CredentialOfferURI's TxCode for delivery out of band.
+// carries a pre-authorized_code grant instead: the code wraps a snapshot
+// of targetUser's claims, read through the configuration's claims mapper
+// with the caller's own Vault token — so the caller must be able to read
+// what they offer; with txCode, redeeming it also requires a generated
+// transaction code, returned in the CredentialOfferURI's TxCode for
+// delivery out of band.
 func (ci *CredentialIssuer) CreateCredentialOffer(accessToken, credentialConfigurationId, targetUser string, preAuth, txCode bool) (*protocol.CredentialOfferURI, error) {
 	session, err := ci.sessions.Session(accessToken)
 	if err != nil {
@@ -300,8 +301,7 @@ func (ci *CredentialIssuer) ExchangeCode(code, clientId, redirectUri string) (*p
 // involved. The offer's transaction code, if it has one, must match txCode;
 // it's checked before anything is consumed, so a wrong one doesn't burn
 // the code. The offer is then redeemed once, and the code unwrapped into
-// what it wraps — the Vault token minted for it, or a claims snapshot —
-// which backs the session. clientId is
+// the claims snapshot it wraps, which backs the session. clientId is
 // optional — the issuer supports anonymous access — but must name a
 // registered client when given, binding the session to it.
 func (ci *CredentialIssuer) ExchangePreAuthorizedCode(code, txCode, clientId string) (*protocol.TokenResponse, error) {
@@ -327,12 +327,12 @@ func (ci *CredentialIssuer) ExchangePreAuthorizedCode(code, txCode, clientId str
 	if _, err := ci.offers.Take(offer.OfferId); err != nil {
 		return nil, protocol.NewErrorResponse(protocol.ErrorInvalidGrant, "%v", err)
 	}
-	vaultToken, claims, err := vault.NewAuthorizationAccessor().UnwrapPreAuthorizedCode(code)
+	claims, err := vault.NewAuthorizationAccessor().UnwrapPreAuthorizedCode(code)
 	if err != nil {
 		return nil, err
 	}
 
-	return ci.issueTokens(offer.TargetUser, vaultToken, claims, clientId, "", "", offer.AuthorizationDetails)
+	return ci.issueTokens(offer.TargetUser, nil, claims, clientId, "", "", offer.AuthorizationDetails)
 }
 
 // IssueCredential is the Credential Endpoint's core logic: it resolves
@@ -665,19 +665,24 @@ func (ci *CredentialIssuer) subjectClaims(session *Session, config co.Credential
 }
 
 // withPreAuthorizedCodeGrant adds a pre-authorized_code grant to offer: a
-// code config's claims accessor creates for offer's target user,
-// authenticated as session's Vault token, and — with txCode — a generated
-// transaction code.
+// code wrapping a snapshot of offer's target user's claims, read through
+// config's claims mapper authenticated as session's Vault token, and —
+// with txCode — a generated transaction code.
 func (ci *CredentialIssuer) withPreAuthorizedCodeGrant(offer *OfferState, session *Session, config co.CredentialConfig, txCode bool) error {
 	accessor, err := newCredentialClaimsAccessor(config.ClaimsMapper)
 	if err != nil {
 		return fmt.Errorf("credential configuration %q: %w", config.Id, err)
 	}
 
-	code, err := accessor.PreAuthorizedCode(session.VaultToken, offer.TargetUser, offerTTL)
+	// Snapshot the claims with the creator's token
+	claims, err := accessor.ReadClaims(session.VaultToken, offer.TargetUser)
 	if vault.IsPermissionDenied(err) {
-		return protocol.NewErrorResponse(protocol.ErrorInsufficientScope, "not permitted to create a pre-authorized code: %v", err)
+		return protocol.NewErrorResponse(protocol.ErrorInsufficientScope, "not permitted to read the offered claims: %v", err)
 	}
+	if err != nil {
+		return err
+	}
+	code, err := vault.NewAuthorizationAccessor().WrapPreAuthorizedClaims(session.VaultToken, claims, offerTTL)
 	if err != nil {
 		return err
 	}

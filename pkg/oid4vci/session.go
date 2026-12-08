@@ -15,9 +15,8 @@ import (
 
 // Session is what an issued authorization code or access token resolves
 // back to: the Vault token claims are read with — the holder's own, from
-// their login, or one minted for a pre-authorized code — or, for a
-// pre-authorized code wrapping a claims snapshot, those Claims and no
-// Vault token; plus the client/redirect_uri context needed to validate a
+// their login — or, for a redeemed pre-authorized code, the claims
+// snapshot it wrapped and no Vault token; plus the client/redirect_uri context needed to validate a
 // later token request against the request that originally produced this
 // Session. OfferId names the credential offer an authorization code was
 // issued for, when the authorization request carried its issuer_state.

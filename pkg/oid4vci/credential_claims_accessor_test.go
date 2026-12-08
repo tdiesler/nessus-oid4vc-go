@@ -7,18 +7,6 @@ import (
 	co "github.com/tdiesler/nessus-oid4vc-go/pkg/common"
 )
 
-// TestCredentialClaimsAccessorMintPolicy confirms the minting accessors
-// name the per-subject policy vault-setup writes for them:
-// kv-mapper-<subject>-<type>, <type> being the kv path's last segment, and
-// entity-mapper-<subject>.
-func TestCredentialClaimsAccessorMintPolicy(t *testing.T) {
-	kv := NewKvCredentialClaimsAccessor("subjects/{subject}/natural_person")
-	require.Equal(t, "kv-mapper-alice-natural_person", kv.MintPolicy(co.UserAlice))
-
-	entity := NewEntityCredentialClaimsAccessor()
-	require.Equal(t, "entity-mapper-alice", entity.MintPolicy(co.UserAlice))
-}
-
 // TestNewCredentialClaimsAccessor confirms the factory returns the accessor
 // each claims mapper type names, and rejects an unknown type.
 func TestNewCredentialClaimsAccessor(t *testing.T) {

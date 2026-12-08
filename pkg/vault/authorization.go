@@ -9,10 +9,6 @@ import (
 	"github.com/hashicorp/vault/api"
 )
 
-// PreAuthorizedCodeRole is the Vault token role MintPreAuthorizedCode
-// creates tokens through.
-const PreAuthorizedCodeRole = "preauth-code"
-
 // AuthorizationAccessor ===============================================================================================
 
 // AuthorizationAccessor accesses Vault's native userpass auth method.
@@ -66,35 +62,6 @@ func (s *AuthorizationAccessor) Login(username, password string) (*AccessToken, 
 	return token, nil
 }
 
-// MintPreAuthorizedCode creates a token through the PreAuthorizedCodeRole
-// token role carrying policy, authenticated as token, and returns it
-// response-wrapped for wrapTTL: the wrapping token — single-use, opaque,
-// and expiring with wrapTTL — serves as an OID4VCI pre-authorized code,
-// redeemed by UnwrapPreAuthorizedCode. Vault decides whether token may
-// invoke the role, and the role which policies it may grant; token itself
-// needs no access to what policy grants.
-func (s *AuthorizationAccessor) MintPreAuthorizedCode(token *AccessToken, policy string, wrapTTL time.Duration) (string, error) {
-	client, err := NewClient(token.Token)
-	if err != nil {
-		return "", err
-	}
-	client.SetWrappingLookupFunc(func(operation, path string) string {
-		return wrapTTL.String()
-	})
-
-	secret, err := client.Logical().Write("auth/token/create/"+PreAuthorizedCodeRole, map[string]any{
-		"policies":  []string{policy},
-		"renewable": false,
-	})
-	if err != nil {
-		return "", fmt.Errorf("mint pre-authorized code: %w", err)
-	}
-	if secret == nil || secret.WrapInfo == nil || secret.WrapInfo.Token == "" {
-		return "", fmt.Errorf("mint pre-authorized code: no wrapping token in response")
-	}
-	return secret.WrapInfo.Token, nil
-}
-
 // RevokeToken revokes token at Vault's own token-revocation endpoint — the
 // equivalent of a logout. A Vault token can always revoke itself, so this
 // needs no privileges beyond token itself. The client must be
@@ -109,27 +76,23 @@ func (s *AuthorizationAccessor) RevokeToken(token string) error {
 	return client.Auth().Token().RevokeSelf(token)
 }
 
-// UnwrapPreAuthorizedCode redeems code, a pre-authorized code, for what it
-// wraps — Vault allows this once: the token, for a code minted by
-// MintPreAuthorizedCode, or the claims, for a code from
-// WrapPreAuthorizedClaims. Exactly one of the two is returned.
-func (s *AuthorizationAccessor) UnwrapPreAuthorizedCode(code string) (*AccessToken, map[string]any, error) {
+// UnwrapPreAuthorizedCode redeems code, a pre-authorized code from
+// WrapPreAuthorizedClaims, for the claims it wraps — Vault allows this
+// once.
+func (s *AuthorizationAccessor) UnwrapPreAuthorizedCode(code string) (map[string]any, error) {
 	client, err := NewClient()
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 
 	secret, err := client.Logical().Unwrap(code)
 	if err != nil {
-		return nil, nil, fmt.Errorf("unwrap pre-authorized code: %w", err)
+		return nil, fmt.Errorf("unwrap pre-authorized code: %w", err)
 	}
-	switch {
-	case secret != nil && secret.Auth != nil:
-		return NewAccessTokenFromAuth(secret.Auth), nil, nil
-	case secret != nil && secret.Data != nil:
-		return nil, secret.Data, nil
+	if secret == nil || secret.Data == nil {
+		return nil, fmt.Errorf("unwrap pre-authorized code: no data in response")
 	}
-	return nil, nil, fmt.Errorf("unwrap pre-authorized code: neither auth nor data in response")
+	return secret.Data, nil
 }
 
 // WrapPreAuthorizedClaims response-wraps claims for wrapTTL at Vault's

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path"
 	"strings"
 	"time"
 
@@ -21,14 +20,8 @@ const databaseQueryTimeout = 10 * time.Second
 
 // CredentialClaimsAccessor reads a credential subject's claim values from
 // where a credential configuration's claims mapper (see
-// co.ClaimsMapperConfig) says they live, and creates the pre-authorized
-// code a pre-authorized offer of them carries.
+// co.ClaimsMapperConfig) says they live.
 type CredentialClaimsAccessor interface {
-
-	// PreAuthorizedCode creates a pre-authorized code for subject's claims,
-	// authenticated as the offer creator's creatorToken, expiring after
-	// ttl.
-	PreAuthorizedCode(creatorToken *vault.AccessToken, subject string, ttl time.Duration) (string, error)
 
 	// ReadClaims reads subject's claim values, authenticated as vaultToken.
 	ReadClaims(vaultToken *vault.AccessToken, subject string) (map[string]any, error)
@@ -51,17 +44,6 @@ type DatabaseCredentialClaimsAccessor struct {
 // DatabaseCredentialClaimsAccessor.
 func NewDatabaseCredentialClaimsAccessor(url, role, query string) DatabaseCredentialClaimsAccessor {
 	return DatabaseCredentialClaimsAccessor{Url: url, Role: role, Query: query}
-}
-
-// PreAuthorizedCode reads subject's claims with creatorToken and
-// response-wraps that snapshot: whoever offers them must be able to read
-// them.
-func (a DatabaseCredentialClaimsAccessor) PreAuthorizedCode(creatorToken *vault.AccessToken, subject string, ttl time.Duration) (string, error) {
-	claims, err := a.ReadClaims(creatorToken, subject)
-	if err != nil {
-		return "", err
-	}
-	return vault.NewAuthorizationAccessor().WrapPreAuthorizedClaims(creatorToken, claims, ttl)
 }
 
 // ReadClaims obtains database credentials with vaultToken, reads subject's
@@ -121,18 +103,6 @@ func NewEntityCredentialClaimsAccessor() EntityCredentialClaimsAccessor {
 	return EntityCredentialClaimsAccessor{}
 }
 
-// MintPolicy returns entity-mapper-<subject>, granting read access to
-// identity/entity/name/<subject>.
-func (a EntityCredentialClaimsAccessor) MintPolicy(subject string) string {
-	return "entity-mapper-" + subject
-}
-
-// PreAuthorizedCode mints, with creatorToken, a token carrying MintPolicy
-// for subject, response-wrapped as the code.
-func (a EntityCredentialClaimsAccessor) PreAuthorizedCode(creatorToken *vault.AccessToken, subject string, ttl time.Duration) (string, error) {
-	return vault.NewAuthorizationAccessor().MintPreAuthorizedCode(creatorToken, a.MintPolicy(subject), ttl)
-}
-
 // ReadClaims reads subject's Identity entity metadata.
 func (a EntityCredentialClaimsAccessor) ReadClaims(vaultToken *vault.AccessToken, subject string) (map[string]any, error) {
 	entity, err := vault.NewEntityAccessor().Entity(vaultToken, subject)
@@ -161,19 +131,6 @@ type KvCredentialClaimsAccessor struct {
 // reading the KV record at path, which must contain co.ClaimsMapperSubject.
 func NewKvCredentialClaimsAccessor(path string) KvCredentialClaimsAccessor {
 	return KvCredentialClaimsAccessor{Path: path}
-}
-
-// MintPolicy returns kv-mapper-<subject>-<type>, granting read access to
-// subject's record — <type> being Path's last segment, the credential type
-// the record holds claims for.
-func (a KvCredentialClaimsAccessor) MintPolicy(subject string) string {
-	return "kv-mapper-" + subject + "-" + path.Base(a.Path)
-}
-
-// PreAuthorizedCode mints, with creatorToken, a token carrying MintPolicy
-// for subject, response-wrapped as the code.
-func (a KvCredentialClaimsAccessor) PreAuthorizedCode(creatorToken *vault.AccessToken, subject string, ttl time.Duration) (string, error) {
-	return vault.NewAuthorizationAccessor().MintPreAuthorizedCode(creatorToken, a.MintPolicy(subject), ttl)
 }
 
 // ReadClaims reads subject's KV record.

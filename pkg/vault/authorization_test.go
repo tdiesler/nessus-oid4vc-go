@@ -74,7 +74,7 @@ func TestOfferPermission(t *testing.T) {
 
 // TestPreAuthorizedClaimsWrapping has max wrap a claims snapshot with his
 // own token, and unwraps the resulting pre-authorized code: it yields the
-// claims and no token, and only once.
+// claims, and only once.
 func TestPreAuthorizedClaimsWrapping(t *testing.T) {
 	authorization := NewAuthorizationAccessor()
 
@@ -83,42 +83,10 @@ func TestPreAuthorizedClaimsWrapping(t *testing.T) {
 	code, err := authorization.WrapPreAuthorizedClaims(maxToken, map[string]any{"seat": "12A", "gate": "B7"}, time.Minute)
 	require.NoError(t, err)
 
-	token, claims, err := authorization.UnwrapPreAuthorizedCode(code)
+	claims, err := authorization.UnwrapPreAuthorizedCode(code)
 	require.NoError(t, err)
-	require.Nil(t, token)
 	require.Equal(t, map[string]any{"seat": "12A", "gate": "B7"}, claims)
 
-	_, _, err = authorization.UnwrapPreAuthorizedCode(code)
-	require.Error(t, err)
-}
-
-// TestPreAuthorizedCodeMinting has max, who holds preauth-code-create but
-// no access to alice's claims, mint a pre-authorized code for alice's
-// natural_person kv record: its unwrapped token reads that record and
-// nothing else — not her entity — and the code unwraps once. The
-// preauth-code role refuses policies other than the claims mapper ones.
-func TestPreAuthorizedCodeMinting(t *testing.T) {
-	authorization := NewAuthorizationAccessor()
-	kv := NewKeyValueAccessor()
-	alicePath := "subjects/" + co.UserAlice + "/natural_person"
-
-	maxToken, err := UserpassLogin(co.UserMax, co.UserPassword)
-	require.NoError(t, err)
-	_, err = kv.ReadKeyValueClaims(maxToken, alicePath)
-	require.Error(t, err)
-
-	code, err := authorization.MintPreAuthorizedCode(maxToken, "kv-mapper-alice-natural_person", time.Minute)
-	require.NoError(t, err)
-	minted, _, err := authorization.UnwrapPreAuthorizedCode(code)
-	require.NoError(t, err)
-	claims, err := kv.ReadKeyValueClaims(minted, alicePath)
-	require.NoError(t, err)
-	require.Equal(t, "Alice", claims["firstName"])
-	_, err = NewEntityAccessor().Entity(minted, co.UserAlice)
-	require.Error(t, err)
-	_, _, err = authorization.UnwrapPreAuthorizedCode(code)
-	require.Error(t, err)
-
-	_, err = authorization.MintPreAuthorizedCode(maxToken, "credential-offer-create", time.Minute)
+	_, err = authorization.UnwrapPreAuthorizedCode(code)
 	require.Error(t, err)
 }

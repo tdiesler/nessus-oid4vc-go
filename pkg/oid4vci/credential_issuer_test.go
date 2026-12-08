@@ -271,7 +271,8 @@ func TestPreAuthorizedCodeRedemption(t *testing.T) {
 // offer of TestEntityCredentialConfigurationId (entity claims accessor) for
 // alice, without a tx_code, and redeems it as the registered client: the
 // session is bound to the client, so the credential issues with a key proof
-// naming it, and the minted token can read alice's entity metadata.
+// naming it, and carries the snapshot of alice's entity metadata max's
+// token read.
 func TestPreAuthorizedCodeWithClient(t *testing.T) {
 	cfg, err := co.GetAppConfig()
 	require.NoError(t, err)
@@ -305,6 +306,27 @@ func TestPreAuthorizedCodeWithClient(t *testing.T) {
 	subject := claims["vc"].(map[string]any)["credentialSubject"].(map[string]any)
 	require.Equal(t, "Alice", subject["firstName"])
 	require.Equal(t, "alice@email.com", subject["email"])
+}
+
+// TestPreAuthorizedOfferRequiresReadAccess confirms an offer creator who
+// may create offers but can't read the offered claims — a member of the
+// issuers group only — can't create a pre-authorized offer of them, for
+// the kv and the entity claims accessor, while an authorization_code offer
+// of the same configuration succeeds.
+func TestPreAuthorizedOfferRequiresReadAccess(t *testing.T) {
+	oauth, err := NewOAuthClient()
+	require.NoError(t, err)
+	outsider := newTestIssuerUser(t, "issuers")
+	outsiderToken := loginAs(t, oauth, outsider)
+
+	for _, credConfigId := range []string{"natural_person_sd", TestEntityCredentialConfigurationId} {
+		_, err = oauth.CreateCredentialOffer(outsiderToken.AccessToken, credConfigId, co.UserAlice, true, false)
+		require.ErrorContains(t, err, protocol.ErrorInsufficientScope, credConfigId)
+		require.ErrorContains(t, err, "not permitted to read the offered claims", credConfigId)
+
+		_, err = oauth.CreateCredentialOffer(outsiderToken.AccessToken, credConfigId, co.UserAlice, false, false)
+		require.NoError(t, err, credConfigId)
+	}
 }
 
 // TestRefreshAccessToken drives the refresh_token grant end to end over
