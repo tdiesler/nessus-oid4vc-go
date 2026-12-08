@@ -127,7 +127,7 @@ var appConfig *AppConfig
 // and Scopes for internal consistency: unique, non-empty credential
 // configuration ids and scope names, a known claims mapper type per
 // credential configuration — with a path naming the subject for a kv
-// mapper only — and every
+// mapper only, and a url, role, and query for a database mapper — and every
 // scope's CredentialConfigurationIds resolving to a declared credential
 // configuration.
 func (cfg *AppConfig) validateCredentialConfigurations() error {
@@ -154,6 +154,10 @@ func (cfg *AppConfig) validateCredentialConfigurations() error {
 		case ClaimsMapperEntity:
 			if mapper.Path != "" {
 				return fmt.Errorf("common: CredentialConfigurations[%s]: claims mapper %q takes no path", cc.Id, mapper.Type)
+			}
+		case ClaimsMapperDatabase:
+			if mapper.Url == "" || mapper.Role == "" || mapper.Query == "" {
+				return fmt.Errorf("common: CredentialConfigurations[%s]: claims mapper %q requires a url, role, and query", cc.Id, mapper.Type)
 			}
 		default:
 			return fmt.Errorf("common: CredentialConfigurations[%s]: unknown claims mapper type %q", cc.Id, mapper.Type)

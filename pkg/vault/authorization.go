@@ -109,22 +109,51 @@ func (s *AuthorizationAccessor) RevokeToken(token string) error {
 	return client.Auth().Token().RevokeSelf(token)
 }
 
-// UnwrapPreAuthorizedCode redeems code, a pre-authorized code minted by
-// MintPreAuthorizedCode, for the token it wraps — Vault allows this once.
-func (s *AuthorizationAccessor) UnwrapPreAuthorizedCode(code string) (*AccessToken, error) {
+// UnwrapPreAuthorizedCode redeems code, a pre-authorized code, for what it
+// wraps — Vault allows this once: the token, for a code minted by
+// MintPreAuthorizedCode, or the claims, for a code from
+// WrapPreAuthorizedClaims. Exactly one of the two is returned.
+func (s *AuthorizationAccessor) UnwrapPreAuthorizedCode(code string) (*AccessToken, map[string]any, error) {
 	client, err := NewClient()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	secret, err := client.Logical().Unwrap(code)
 	if err != nil {
-		return nil, fmt.Errorf("unwrap pre-authorized code: %w", err)
+		return nil, nil, fmt.Errorf("unwrap pre-authorized code: %w", err)
 	}
-	if secret == nil || secret.Auth == nil {
-		return nil, fmt.Errorf("unwrap pre-authorized code: no auth in response")
+	switch {
+	case secret != nil && secret.Auth != nil:
+		return NewAccessTokenFromAuth(secret.Auth), nil, nil
+	case secret != nil && secret.Data != nil:
+		return nil, secret.Data, nil
 	}
-	return NewAccessTokenFromAuth(secret.Auth), nil
+	return nil, nil, fmt.Errorf("unwrap pre-authorized code: neither auth nor data in response")
+}
+
+// WrapPreAuthorizedClaims response-wraps claims for wrapTTL at Vault's
+// sys/wrapping/wrap, authenticated as token: the wrapping token — single
+// use, opaque, and expiring with wrapTTL — serves as an OID4VCI
+// pre-authorized code, redeemed by UnwrapPreAuthorizedCode. Vault's
+// default policy lets any token wrap.
+func (s *AuthorizationAccessor) WrapPreAuthorizedClaims(token *AccessToken, claims map[string]any, wrapTTL time.Duration) (string, error) {
+	client, err := NewClient(token.Token)
+	if err != nil {
+		return "", err
+	}
+	client.SetWrappingLookupFunc(func(operation, path string) string {
+		return wrapTTL.String()
+	})
+
+	secret, err := client.Logical().Write("sys/wrapping/wrap", claims)
+	if err != nil {
+		return "", fmt.Errorf("wrap pre-authorized claims: %w", err)
+	}
+	if secret == nil || secret.WrapInfo == nil || secret.WrapInfo.Token == "" {
+		return "", fmt.Errorf("wrap pre-authorized claims: no wrapping token in response")
+	}
+	return secret.WrapInfo.Token, nil
 }
 
 // Functions -----------------------------------------------------------------------------------------------------------

@@ -78,6 +78,17 @@ func TestValidateCredentialConfigurations(t *testing.T) {
 			wantError: `claims mapper "entity" takes no path`,
 		},
 		{
+			name: "database claims mapper",
+			cfg: AppConfig{CredentialConfigurations: []CredentialConfig{
+				{Id: "x", Format: "dc+sd-jwt", Vct: "X", ClaimsMapper: ClaimsMapperConfig{Type: ClaimsMapperDatabase, Url: "postgres://db/x", Role: "r", Query: "SELECT 1"}},
+			}},
+		},
+		{
+			name:      "database claims mapper without query",
+			cfg:       AppConfig{CredentialConfigurations: []CredentialConfig{{Id: "x", Format: "dc+sd-jwt", Vct: "X", ClaimsMapper: ClaimsMapperConfig{Type: ClaimsMapperDatabase, Url: "postgres://db/x", Role: "r"}}}},
+			wantError: `claims mapper "database" requires a url, role, and query`,
+		},
+		{
 			name: "duplicate scope name",
 			cfg: AppConfig{
 				CredentialConfigurations: []CredentialConfig{validConfig},

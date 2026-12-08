@@ -56,9 +56,11 @@ current as new conventions get established.
   clients holding a Vault token; wallets need public OAuth2/OIDC-shaped
   HTTP endpoints, which plugins can't expose.
 - Vault stays unmodified for this POC: it's used as the auth backend
-  (OIDC/userpass → Identity entities), the claims source (KV v2 or
-  Identity entity metadata, per credential configuration's claims mapper),
-  and the signer (Transit) — the issuer service never holds a private key.
+  (OIDC/userpass → Identity entities), the claims source (KV v2, Identity
+  entity metadata, or — brokered by its database secrets engine — an
+  external Postgres database Vault doesn't own, per credential
+  configuration's claims mapper), and the signer (Transit) — the issuer
+  service never holds a private key.
 - The holder's wallet issuer configuration (`.config/wallet.<alias>.json`)
   is created by the setup scripts through `oid4vc issuer add`, from
   connection details each script owns — `scripts/vault-setup` reads them
@@ -117,7 +119,7 @@ current as new conventions get established.
 ## Go conventions
 
 - Behavior that differs by issuer type (Vault vs Keycloak) or by claims
-  source (kv vs entity) goes behind an interface with one implementation
+  source (kv, entity, database) goes behind an interface with one implementation
   per variant (e.g. `holder.TokenEndpointAccessor`,
   `oid4vci.CredentialClaimsAccessor`), chosen once by a factory. Code
   branching on such a type elsewhere signals a missing abstraction.

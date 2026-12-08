@@ -32,6 +32,10 @@ func TestMain(m *testing.M) {
 		co.ErrorE(err)
 		os.Exit(1)
 	}
+	if err := AddTestDatabaseCredentialConfiguration(); err != nil {
+		co.ErrorE(err)
+		os.Exit(1)
+	}
 
 	// Start once for the whole package: CredentialIssuer binds a fixed,
 	// configured address (cfg.Oid4vci.Addr).

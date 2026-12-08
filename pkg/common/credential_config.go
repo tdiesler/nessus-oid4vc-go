@@ -3,8 +3,9 @@ package common
 // ClaimsMapperConfig.Type values naming where a credential configuration's
 // claim values come from.
 const (
-	ClaimsMapperEntity = "entity"
-	ClaimsMapperKv     = "kv"
+	ClaimsMapperDatabase = "database"
+	ClaimsMapperEntity   = "entity"
+	ClaimsMapperKv       = "kv"
 )
 
 // ClaimsMapperSubject is the placeholder a kv claims mapper's Path names
@@ -28,14 +29,20 @@ type CredentialConfig struct {
 // ClaimsMapperConfig ==========================================================================================================
 
 // ClaimsMapperConfig names where a credential configuration's claim values
-// come from, read at issuance with a Vault token for the credential
-// subject: ClaimsMapperKv reads the KV record at secret/<Path>, with Path's
-// ClaimsMapperSubject placeholder replaced by the subject's username (e.g.
-// subjects/{subject}/natural_person); ClaimsMapperEntity reads the
-// subject's Vault Identity entity metadata.
+// come from, read with a Vault token: ClaimsMapperKv reads the KV record at
+// secret/<Path>, with Path's ClaimsMapperSubject placeholder replaced by
+// the subject's username (e.g. subjects/{subject}/natural_person);
+// ClaimsMapperEntity reads the subject's Vault Identity entity metadata;
+// ClaimsMapperDatabase connects to the Postgres database at Url with
+// credentials from Vault's database secrets engine role Role, and runs
+// Query with the subject's username as its $1 parameter — its one result
+// row's columns, by name, are the claims.
 type ClaimsMapperConfig struct {
-	Type string
-	Path string
+	Type  string
+	Path  string
+	Url   string
+	Role  string
+	Query string
 }
 
 // ScopeConfig ==================================================================================================================

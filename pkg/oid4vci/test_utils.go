@@ -2,6 +2,7 @@ package oid4vci
 
 import (
 	"fmt"
+	"net/url"
 	"path/filepath"
 	"testing"
 
@@ -9,6 +10,11 @@ import (
 	co "github.com/tdiesler/nessus-oid4vc-go/pkg/common"
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/holder"
 )
+
+// TestDatabaseCredentialConfigurationId names the jwt_vc_json credential
+// configuration AddTestDatabaseCredentialConfiguration adds, whose claims
+// come from the check-in database's boarding passes.
+const TestDatabaseCredentialConfigurationId = "boarding_pass_test_jwt"
 
 // TestEntityCredentialConfigurationId names the jwt_vc_json credential
 // configuration AddTestEntityCredentialConfiguration adds, whose claims
@@ -33,6 +39,42 @@ func AddTestEntityCredentialConfiguration() error {
 		Vct:          "NaturalPerson",
 		Claims:       []string{"id", "email", "firstName", "familyName"},
 		ClaimsMapper: co.ClaimsMapperConfig{Type: co.ClaimsMapperEntity},
+	})
+	return nil
+}
+
+// AddTestDatabaseCredentialConfiguration adds the credential configuration
+// TestDatabaseCredentialConfigurationId names to this process' AppConfig,
+// unless it is already there: a database claims mapper reading the
+// check-in database's boarding passes through Postgres' NodePort on
+// Vault's host, with check-in desk credentials.
+func AddTestDatabaseCredentialConfiguration() error {
+	cfg, err := co.GetAppConfig()
+	if err != nil {
+		return err
+	}
+	if _, ok := cfg.CredentialConfigurationById(TestDatabaseCredentialConfigurationId); ok {
+		return nil
+	}
+	vaultUrl, err := url.Parse(cfg.VaultAddr)
+	if err != nil {
+		return err
+	}
+
+	// Postgres' NodePort is fixed by helm/values-services.yaml
+	cfg.CredentialConfigurations = append(cfg.CredentialConfigurations, co.CredentialConfig{
+		Id:     TestDatabaseCredentialConfigurationId,
+		Format: "jwt_vc_json",
+		Vct:    "BoardingPass",
+		Claims: []string{"boardingRef", "passengerName", "flightNumber", "seat", "boardingGroup", "gate", "departureDateTime"},
+		ClaimsMapper: co.ClaimsMapperConfig{
+			Type: co.ClaimsMapperDatabase,
+			Url:  "postgres://" + vaultUrl.Hostname() + ":30543/checkin?sslmode=disable",
+			Role: "checkin-desk",
+			Query: `SELECT boarding_ref AS "boardingRef", passenger_name AS "passengerName", flight_number AS "flightNumber",
+				seat, boarding_group AS "boardingGroup", gate, departure_date_time AS "departureDateTime"
+				FROM boarding_passes WHERE passenger = $1`,
+		},
 	})
 	return nil
 }

@@ -26,9 +26,40 @@ echo "Logging into Vault as root ..."
 export VAULT_TOKEN
 VAULT_TOKEN="$(kubectl --context=rancher-desktop get secret vault-secret -o jsonpath='{.data.ROOT_TOKEN}' | base64 -d)"
 
+# Postgres, reached like any desktop client (psql, TablePlus) through its
+# NodePort, as the admin user whose credentials postgres-secret holds.
+command -v psql >/dev/null || { echo "vault-setup requires psql (e.g. brew install libpq)" >&2; exit 1; }
+export PGHOST="${EXTERNAL_IP}"
+export PGPORT=30543
+export PGUSER PGPASSWORD
+PGUSER="$(kubectl --context=rancher-desktop get secret postgres-secret -o jsonpath='{.data.POSTGRES_USER}' | base64 -d)"
+PGPASSWORD="$(kubectl --context=rancher-desktop get secret postgres-secret -o jsonpath='{.data.POSTGRES_PASSWORD}' | base64 -d)"
+
+# Runs SQL from stdin as the Postgres admin against the given database.
+psql_admin() {
+  psql -q -v ON_ERROR_STOP=1 -d "$1"
+}
+
 # Reset: disable everything this script owns, so every run starts from a
 # clean slate, as if it were the first run.
 #
+echo "Resetting database secrets engine ..."
+vault secrets disable database >/dev/null 2>&1 || true
+
+echo "Resetting check-in database ..."
+psql_admin postgres <<'EOF'
+DROP DATABASE IF EXISTS checkin WITH (FORCE);
+DO $$
+DECLARE r record;
+BEGIN
+  FOR r IN SELECT rolname FROM pg_roles
+           WHERE rolname IN ('vault_checkin', 'checkin_desk') OR rolname LIKE 'v-%'
+  LOOP
+    EXECUTE format('DROP ROLE %I', r.rolname);
+  END LOOP;
+END $$;
+EOF
+
 echo "Resetting transit secrets engine ..."
 vault secrets disable transit >/dev/null 2>&1 || true
 
@@ -54,6 +85,11 @@ vault delete "identity/oidc/client/${OAUTH_CLIENT_ID}" >/dev/null 2>&1 || true
 
 echo "Resetting OIDC key 'oid4vci' ..."
 vault delete identity/oidc/key/oid4vci >/dev/null 2>&1 || true
+
+echo "Resetting identity groups ..."
+for group in holders issuers airline-staff checkin-staff; do
+  vault delete "identity/group/name/${group}" >/dev/null 2>&1 || true
+done
 
 echo "Resetting identity entities ..."
 for id in $(vault list -format=json identity/entity/id 2>/dev/null | jq -r '.[]'); do
@@ -90,25 +126,6 @@ USERPASS_ACCESSOR="$(vault auth list -format=json | jq -r '."userpass/".accessor
 echo "Writing policy 'kv-mapper-self' ..."
 vault policy write kv-mapper-self - >/dev/null <<'EOF'
 path "secret/data/subjects/{{identity.entity.name}}/*" {
-  capabilities = ["read"]
-}
-EOF
-
-# Airline data: the ticket service's employees write each passenger's
-# ticket into the airline's own KV tree, outside the passenger's
-# subjects/ tree; a passenger reads only their own records there, which
-# lets them redeem an authorization_code ticket offer with their own login.
-#
-echo "Writing policy 'airline-tickets-write' ..."
-vault policy write airline-tickets-write - >/dev/null <<'EOF'
-path "secret/data/airline/+/airline_ticket" {
-  capabilities = ["create", "update"]
-}
-EOF
-
-echo "Writing policy 'airline-self' ..."
-vault policy write airline-self - >/dev/null <<'EOF'
-path "secret/data/airline/{{identity.entity.name}}/*" {
   capabilities = ["read"]
 }
 EOF
@@ -184,7 +201,37 @@ vault write identity/oidc/provider/oid4vc \
   allowed_client_ids="*" \
   issuer="${VAULT_ADDR}" >/dev/null
 
+# Identity groups: users get their policies through their entity's group
+# memberships, not per user. Holders read their own records through the
+# templated self policies; issuers create credential offers, including
+# pre-authorized codes. Onboarding an organization adds its own groups and
+# policies below.
+#
+echo "Creating identity group 'holders' ..."
+vault write identity/group name=holders policies="kv-mapper-self" >/dev/null
+
+echo "Creating identity group 'issuers' ..."
+vault write identity/group name=issuers policies="credential-offer-create,preauth-code-create" >/dev/null
+
 # Functions ------------------------------------------------------------------------------------------------------------
+
+# Adds a policy to an identity group, keeping its existing policies.
+add_group_policy() {
+  local group="$1"
+  local policy="$2"
+  local policies
+  policies="$(vault read -format=json "identity/group/name/${group}" | jq -r --arg p "${policy}" '(.data.policies // []) + [$p] | unique | join(",")')"
+  vault write "identity/group/name/${group}" policies="${policies}" >/dev/null
+}
+
+# Adds an entity to an identity group, keeping its existing members.
+add_group_member() {
+  local group="$1"
+  local entity_id="$2"
+  local members
+  members="$(vault read -format=json "identity/group/name/${group}" | jq -r --arg id "${entity_id}" '(.data.member_entity_ids // []) + [$id] | unique | join(",")')"
+  vault write "identity/group/name/${group}" member_entity_ids="${members}" >/dev/null
+}
 
 create_user() {
   local role="$1"
@@ -196,11 +243,11 @@ create_user() {
   case "${role}" in
     "${ROLE_ISSUER}")
       echo "Creating issuer user '${username}' ..."
-      vault write "auth/userpass/users/${username}" password="password" token_policies="credential-offer-create,preauth-code-create,airline-tickets-write" >/dev/null
+      vault write "auth/userpass/users/${username}" password="password" >/dev/null
       ;;
     "${ROLE_HOLDER}")
       echo "Creating holder user '${username}' ..."
-      vault write "auth/userpass/users/${username}" password="password" token_policies="kv-mapper-self,airline-self" >/dev/null
+      vault write "auth/userpass/users/${username}" password="password" >/dev/null
       ;;
     "${ROLE_VERIFIER}")
       # Placeholder: no dedicated policy yet (OID4VP verifier work isn't scoped).
@@ -227,6 +274,11 @@ create_user() {
     canonical_id="${entity_id}" \
     mount_accessor="${USERPASS_ACCESSOR}" >/dev/null
 
+  case "${role}" in
+    "${ROLE_ISSUER}") add_group_member issuers "${entity_id}" ;;
+    "${ROLE_HOLDER}") add_group_member holders "${entity_id}" ;;
+  esac
+
   if [ "${role}" = "${ROLE_HOLDER}" ]; then
     echo "Writing natural_person claims for '${username}' ..."
     vault kv put "secret/subjects/${username}/natural_person" \
@@ -238,13 +290,6 @@ create_user() {
     echo "Writing policy 'kv-mapper-${username}-natural_person' ..."
     vault policy write "kv-mapper-${username}-natural_person" - >/dev/null <<EOF
 path "secret/data/subjects/${username}/natural_person" {
-  capabilities = ["read"]
-}
-EOF
-
-    echo "Writing policy 'kv-mapper-${username}-airline_ticket' ..."
-    vault policy write "kv-mapper-${username}-airline_ticket" - >/dev/null <<EOF
-path "secret/data/airline/${username}/airline_ticket" {
   capabilities = ["read"]
 }
 EOF
@@ -277,16 +322,116 @@ decode_jwt_payload() {
 create_user "${ROLE_HOLDER}" "alice" "Alice" "Wonderland" "alice@email.com"
 
 #
-# Issuer persona: Max, an employee of the ticket service, who writes
-# passengers' tickets and creates credential offers, including
+# Issuer persona: Max, who creates credential offers, including
 # pre-authorized codes, for holders.
 #
 create_user "${ROLE_ISSUER}" "max" "Max" "Mustermann" "max@email.com"
 
-# ----------------------------------------------------------------------------------------------------------------------
+# Airline onboarding ---------------------------------------------------------------------------------------------------
 
-# Runs this project's CLI in this script's process, against this project's
-# holder state.
+# The airline's employees write each passenger's ticket into the airline's
+# own KV tree, outside the passenger's subjects/ tree, and offer it to the
+# passenger; a passenger reads only their own records there, which lets
+# them redeem an authorization_code ticket offer with their own login.
+#
+echo "Writing policy 'airline-tickets-write' ..."
+vault policy write airline-tickets-write - >/dev/null <<'EOF'
+path "secret/data/airline/+/airline_ticket" {
+  capabilities = ["create", "update"]
+}
+EOF
+
+echo "Writing policy 'airline-self' ..."
+vault policy write airline-self - >/dev/null <<'EOF'
+path "secret/data/airline/{{identity.entity.name}}/*" {
+  capabilities = ["read"]
+}
+EOF
+
+echo "Adding policy 'airline-self' to identity group 'holders' ..."
+add_group_policy holders airline-self
+
+echo "Creating identity group 'airline-staff' ..."
+vault write identity/group name=airline-staff policies="airline-tickets-write,credential-offer-create" >/dev/null
+
+echo "Adding 'max' to identity group 'airline-staff' ..."
+add_group_member airline-staff "$(vault read -field=id identity/entity/name/max)"
+
+# Check-in onboarding --------------------------------------------------------------------------------------------------
+
+# Boarding passes live outside Vault, in the check-in system's own Postgres
+# database. Vault's database secrets engine brokers short-lived database
+# users for it; row-level security lets check-in desk users read and write
+# every boarding pass. Vault connects as a dedicated user whose password it
+# rotates right away, so only Vault knows it. Check-in staff get desk
+# credentials — and may revoke their leases — and create boarding-pass
+# offers; a pre-authorized boarding-pass offer response-wraps the claims
+# read with the creator's own desk credentials.
+#
+echo "Creating check-in database ..."
+VAULT_CHECKIN_PASSWORD="$(openssl rand -hex 16)"
+psql_admin postgres <<EOF
+CREATE ROLE checkin_desk NOLOGIN;
+CREATE ROLE vault_checkin LOGIN CREATEROLE PASSWORD '${VAULT_CHECKIN_PASSWORD}';
+GRANT checkin_desk TO vault_checkin WITH ADMIN OPTION;
+CREATE DATABASE checkin;
+EOF
+psql_admin checkin <<'EOF'
+CREATE TABLE boarding_passes (
+  passenger           text PRIMARY KEY,
+  boarding_ref        text NOT NULL,
+  passenger_name      text NOT NULL,
+  flight_number       text NOT NULL,
+  seat                text NOT NULL,
+  boarding_group      text NOT NULL,
+  gate                text NOT NULL,
+  departure_date_time text NOT NULL
+);
+ALTER TABLE boarding_passes ENABLE ROW LEVEL SECURITY;
+GRANT SELECT, INSERT, UPDATE, DELETE ON boarding_passes TO checkin_desk;
+CREATE POLICY checkin_desk_all ON boarding_passes FOR ALL TO checkin_desk USING (true) WITH CHECK (true);
+EOF
+
+echo "Enabling database secrets engine ..."
+vault secrets enable database >/dev/null
+
+echo "Configuring database connection 'checkin' ..."
+vault write database/config/checkin \
+  plugin_name=postgresql-database-plugin \
+  connection_url="postgresql://{{username}}:{{password}}@postgres:5432/checkin?sslmode=disable" \
+  username=vault_checkin \
+  password="${VAULT_CHECKIN_PASSWORD}" \
+  allowed_roles="checkin-desk" >/dev/null
+
+echo "Rotating the database connection's root credentials ..."
+vault write -f database/rotate-root/checkin >/dev/null
+
+echo "Writing database role 'checkin-desk' ..."
+vault write database/roles/checkin-desk \
+  db_name=checkin \
+  creation_statements="CREATE ROLE \"{{name}}\" WITH LOGIN PASSWORD '{{password}}' VALID UNTIL '{{expiration}}' IN ROLE checkin_desk;" \
+  default_ttl=15m \
+  max_ttl=1h >/dev/null
+
+echo "Writing policy 'checkin-desk-creds' ..."
+vault policy write checkin-desk-creds - >/dev/null <<'EOF'
+path "database/creds/checkin-desk" {
+  capabilities = ["read"]
+}
+path "sys/leases/revoke/database/creds/checkin-desk/*" {
+  capabilities = ["update"]
+}
+EOF
+
+echo "Creating identity group 'checkin-staff' ..."
+vault write identity/group name=checkin-staff policies="checkin-desk-creds,credential-offer-create" >/dev/null
+
+echo "Adding 'max' to identity group 'checkin-staff' ..."
+add_group_member checkin-staff "$(vault read -field=id identity/entity/name/max)"
+
+# Holder wallet --------------------------------------------------------------------------------------------------------
+
+# Runs this project's CLI in this script's process
 export NESSUS_OID4VC_HOME="${PROJECT_DIR}"
 oid4vc() {
   "${PROJECT_DIR}/bin/oid4vc" "$@"
@@ -298,16 +443,17 @@ oid4vc() {
 oid4vc server start
 
 echo "Registering issuer 'vault' with the holder wallet ..."
+
 rm -f "${PROJECT_DIR}/.config/wallet.vault.json"
 oid4vc issuer add --type vault --url "${ISSUER_URL}" \
   --client "${OAUTH_CLIENT_ID}" --redirect-uri "${OAUTH_REDIRECT_URI}" --user alice --default
 
-oid4vc key create --issuer vault --user alice
+oid4vc key create --user alice
 
-oid4vc login --issuer vault --user alice --password password --scope "natural_person"
+oid4vc login --user alice --password password --scope "natural_person"
 
-oid4vc vc get --issuer vault --user alice --credential-identifier "natural_person_jwt_0000"
-oid4vc vc get --issuer vault --user alice --credential-identifier "natural_person_sd_0000"
+oid4vc vc get --user alice --credential-identifier "natural_person_jwt_0000"
+oid4vc vc get --user alice --credential-identifier "natural_person_sd_0000"
 
 oid4vc server stop
 

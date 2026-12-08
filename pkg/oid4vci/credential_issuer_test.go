@@ -1,6 +1,7 @@
 package oid4vci
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jose-util/generator"
 	"github.com/go-jose/go-jose/v4/jwt"
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 	co "github.com/tdiesler/nessus-oid4vc-go/pkg/common"
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/protocol"
@@ -433,6 +435,77 @@ func TestEntityDataAccess(t *testing.T) {
 	require.Equal(t, "alice@email.com", entity.Metadata["email"])
 }
 
+// TestIssueBoardingPass drives a pre-authorized boarding pass offer whose
+// claims live in the check-in database: max, a check-in staff member,
+// records alice's boarding pass with desk credentials from Vault and
+// creates a pre-authorized offer with a tx_code, which snapshots the row
+// with his token; alice's wallet redeems it anonymously and the issued
+// credential carries the row's values. The issuer revokes the desk
+// credentials it read the row with, and an offer creator outside
+// check-in staff can't create the offer. Depends on vault-setup's check-in
+// onboarding.
+func TestIssueBoardingPass(t *testing.T) {
+	cfg, err := co.GetAppConfig()
+	require.NoError(t, err)
+	config, ok := cfg.CredentialConfigurationById(TestDatabaseCredentialConfigurationId)
+	require.True(t, ok)
+
+	wantClaims := map[string]any{
+		"boardingRef":       "BRD-TEST01",
+		"passengerName":     "Alice Wonderland",
+		"flightNumber":      "BA123",
+		"seat":              "12A",
+		"boardingGroup":     "2",
+		"gate":              "B7",
+		"departureDateTime": "2026-12-24T08:30:00Z",
+	}
+
+	// Record alice's boarding pass as max
+	maxVaultToken, err := vault.UserpassLogin(co.UserMax, co.UserPassword)
+	require.NoError(t, err)
+	execAsDesk(t, maxVaultToken, config.ClaimsMapper.Url, `INSERT INTO boarding_passes
+		(passenger, boarding_ref, passenger_name, flight_number, seat, boarding_group, gate, departure_date_time)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		ON CONFLICT (passenger) DO UPDATE SET boarding_ref = $2, passenger_name = $3, flight_number = $4,
+			seat = $5, boarding_group = $6, gate = $7, departure_date_time = $8`,
+		co.UserAlice, wantClaims["boardingRef"], wantClaims["passengerName"], wantClaims["flightNumber"],
+		wantClaims["seat"], wantClaims["boardingGroup"], wantClaims["gate"], wantClaims["departureDateTime"])
+	t.Cleanup(func() {
+		execAsDesk(t, maxVaultToken, config.ClaimsMapper.Url, `DELETE FROM boarding_passes WHERE passenger = $1`, co.UserAlice)
+	})
+	leasesBefore := deskLeases(t)
+
+	// Create the pre-authorized offer as max
+	oauth, err := NewOAuthClient()
+	require.NoError(t, err)
+	maxToken := loginAs(t, oauth, co.UserMax)
+	offerURI, err := oauth.CreateCredentialOffer(maxToken.AccessToken, TestDatabaseCredentialConfigurationId, co.UserAlice, true, true)
+	require.NoError(t, err)
+	require.Equal(t, leasesBefore, deskLeases(t), "the issuer revokes the desk credentials it read the row with")
+	offer, err := oauth.FetchCredentialOffer(offerURI.Nonce)
+	require.NoError(t, err)
+
+	// Redeem it anonymously and fetch the credential
+	anonymous, err := NewOAuthClient()
+	require.NoError(t, err)
+	anonymous.WithClientId("")
+	token, err := anonymous.ExchangePreAuthorizedCode(offer.Grants.PreAuthorizedCode.PreAuthorizedCode, offerURI.TxCode)
+	require.NoError(t, err)
+	_, holderKey, err := generator.NewSigningKey(jose.ES256, 0)
+	require.NoError(t, err)
+	nonce, err := oauth.FetchNonce()
+	require.NoError(t, err)
+	vc, err := oauth.FetchCredential(token.AccessToken, TestDatabaseCredentialConfigurationId+"_0000", buildTestKeyProof(t, holderKey, "", testIssuer, nonce))
+	require.NoError(t, err)
+	require.Equal(t, wantClaims, credentialClaims(t, vc))
+
+	// An offer creator outside check-in staff can't read the row
+	outsider := newTestIssuerUser(t, "issuers")
+	outsiderToken := loginAs(t, oauth, outsider)
+	_, err = oauth.CreateCredentialOffer(outsiderToken.AccessToken, TestDatabaseCredentialConfigurationId, co.UserAlice, true, true)
+	require.ErrorContains(t, err, protocol.ErrorInsufficientScope)
+}
+
 // TestIssueCredential drives the Credential Endpoint end to end over real
 // HTTP: login, token exchange, nonce, and credential request, then checks
 // the returned SD-JWT VC verifies against /jwks.json, discloses exactly
@@ -615,11 +688,63 @@ func buildTestKeyProof(t *testing.T, holderKey any, clientId, audience, nonce st
 	return proof
 }
 
+// credentialClaims returns vc's subject claims, without verifying its
+// signature: a jwt_vc_json credential's credentialSubject.
+func credentialClaims(t *testing.T, vc string) map[string]any {
+	t.Helper()
+	segments := strings.Split(vc, ".")
+	require.Len(t, segments, 3)
+	payload, err := base64.RawURLEncoding.DecodeString(segments[1])
+	require.NoError(t, err)
+	var claims map[string]any
+	require.NoError(t, json.Unmarshal(payload, &claims))
+	return claims["vc"].(map[string]any)["credentialSubject"].(map[string]any)
+}
+
+// deskLeases returns the ids of the outstanding check-in desk credential
+// leases, listed with the root token.
+func deskLeases(t *testing.T) []string {
+	t.Helper()
+	root, err := vault.RootClient()
+	require.NoError(t, err)
+	secret, err := root.Logical().List("sys/leases/lookup/database/creds/checkin-desk")
+	require.NoError(t, err)
+	if secret == nil {
+		return nil
+	}
+	var ids []string
+	keys, _ := secret.Data["keys"].([]any)
+	for _, k := range keys {
+		ids = append(ids, k.(string))
+	}
+	return ids
+}
+
 // digestDisclosure returns encoded's SD-JWT digest — base64url(sha256(ASCII(encoded)))
 // — for comparing a disclosure segment against a signed JWT's "_sd" claim.
 func digestDisclosure(encoded string) string {
 	sum := sha256.Sum256([]byte(encoded))
 	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+// execAsDesk runs sql with args against the check-in database at dbUrl,
+// with desk credentials obtained with vaultToken, and revokes them again.
+func execAsDesk(t *testing.T, vaultToken *vault.AccessToken, dbUrl, sql string, args ...any) {
+	t.Helper()
+	databases := vault.NewDatabaseAccessor()
+	credentials, err := databases.Credentials(vaultToken, "checkin-desk")
+	require.NoError(t, err)
+	defer func() { require.NoError(t, databases.RevokeLease(vaultToken, credentials.LeaseId)) }()
+
+	connConfig, err := pgx.ParseConfig(dbUrl)
+	require.NoError(t, err)
+	connConfig.User = credentials.Username
+	connConfig.Password = credentials.Password
+	conn, err := pgx.ConnectConfig(context.Background(), connConfig)
+	require.NoError(t, err)
+	defer func() { _ = conn.Close(context.Background()) }()
+	_, err = conn.Exec(context.Background(), sql, args...)
+	require.NoError(t, err)
 }
 
 // loginAs drives the Authorization Code flow for username through oauth
@@ -630,4 +755,47 @@ func loginAs(t *testing.T, oauth *OAuthClient, username string) *protocol.TokenR
 	token, err := oauth.ExchangeCode(code)
 	require.NoError(t, err)
 	return token
+}
+
+// newTestIssuerUser creates, with the root token, a userpass user with the
+// standard test password whose entity is a member of group, named after
+// t, and removes them again on cleanup. Returns the username.
+func newTestIssuerUser(t *testing.T, group string) string {
+	t.Helper()
+	root, err := vault.RootClient()
+	require.NoError(t, err)
+	username := strings.ToLower(strings.ReplaceAll(t.Name(), "/", "-"))
+	_, err = root.Logical().Write("auth/userpass/users/"+username, map[string]any{"password": co.UserPassword})
+	require.NoError(t, err)
+	entity, err := root.Logical().Write("identity/entity", map[string]any{"name": username})
+	require.NoError(t, err)
+	entityId := entity.Data["id"].(string)
+	auths, err := root.Sys().ListAuth()
+	require.NoError(t, err)
+	_, err = root.Logical().Write("identity/entity-alias", map[string]any{
+		"name": username, "canonical_id": entityId, "mount_accessor": auths["userpass/"].Accessor,
+	})
+	require.NoError(t, err)
+	groupSecret, err := root.Logical().Read("identity/group/name/" + group)
+	require.NoError(t, err)
+	members, _ := groupSecret.Data["member_entity_ids"].([]any)
+	_, err = root.Logical().Write("identity/group/name/"+group, map[string]any{"member_entity_ids": append(members, entityId)})
+	require.NoError(t, err)
+
+	t.Cleanup(func() {
+		groupSecret, _ := root.Logical().Read("identity/group/name/" + group)
+		if groupSecret != nil {
+			var remaining []any
+			members, _ := groupSecret.Data["member_entity_ids"].([]any)
+			for _, m := range members {
+				if m != entityId {
+					remaining = append(remaining, m)
+				}
+			}
+			_, _ = root.Logical().Write("identity/group/name/"+group, map[string]any{"member_entity_ids": remaining})
+		}
+		_, _ = root.Logical().Delete("identity/entity/id/" + entityId)
+		_, _ = root.Logical().Delete("auth/userpass/users/" + username)
+	})
+	return username
 }

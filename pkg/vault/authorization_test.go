@@ -72,6 +72,26 @@ func TestOfferPermission(t *testing.T) {
 	require.NotContains(t, capabilities, "create")
 }
 
+// TestPreAuthorizedClaimsWrapping has max wrap a claims snapshot with his
+// own token, and unwraps the resulting pre-authorized code: it yields the
+// claims and no token, and only once.
+func TestPreAuthorizedClaimsWrapping(t *testing.T) {
+	authorization := NewAuthorizationAccessor()
+
+	maxToken, err := UserpassLogin(co.UserMax, co.UserPassword)
+	require.NoError(t, err)
+	code, err := authorization.WrapPreAuthorizedClaims(maxToken, map[string]any{"seat": "12A", "gate": "B7"}, time.Minute)
+	require.NoError(t, err)
+
+	token, claims, err := authorization.UnwrapPreAuthorizedCode(code)
+	require.NoError(t, err)
+	require.Nil(t, token)
+	require.Equal(t, map[string]any{"seat": "12A", "gate": "B7"}, claims)
+
+	_, _, err = authorization.UnwrapPreAuthorizedCode(code)
+	require.Error(t, err)
+}
+
 // TestPreAuthorizedCodeMinting has max, who holds preauth-code-create but
 // no access to alice's claims, mint a pre-authorized code for alice's
 // natural_person kv record: its unwrapped token reads that record and
@@ -89,14 +109,14 @@ func TestPreAuthorizedCodeMinting(t *testing.T) {
 
 	code, err := authorization.MintPreAuthorizedCode(maxToken, "kv-mapper-alice-natural_person", time.Minute)
 	require.NoError(t, err)
-	minted, err := authorization.UnwrapPreAuthorizedCode(code)
+	minted, _, err := authorization.UnwrapPreAuthorizedCode(code)
 	require.NoError(t, err)
 	claims, err := kv.ReadKeyValueClaims(minted, alicePath)
 	require.NoError(t, err)
 	require.Equal(t, "Alice", claims["firstName"])
 	_, err = NewEntityAccessor().Entity(minted, co.UserAlice)
 	require.Error(t, err)
-	_, err = authorization.UnwrapPreAuthorizedCode(code)
+	_, _, err = authorization.UnwrapPreAuthorizedCode(code)
 	require.Error(t, err)
 
 	_, err = authorization.MintPreAuthorizedCode(maxToken, "credential-offer-create", time.Minute)

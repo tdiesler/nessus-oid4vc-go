@@ -14,11 +14,13 @@ import (
 // Session ===============================================================================================================
 
 // Session is what an issued authorization code or access token resolves
-// back to: the real Vault token obtained from the holder's userpass login,
-// plus the client/redirect_uri context needed to validate a later token
-// request against the request that originally produced this Session.
-// OfferId names the credential offer an authorization code was issued
-// for, when the authorization request carried its issuer_state.
+// back to: the Vault token claims are read with — the holder's own, from
+// their login, or one minted for a pre-authorized code — or, for a
+// pre-authorized code wrapping a claims snapshot, those Claims and no
+// Vault token; plus the client/redirect_uri context needed to validate a
+// later token request against the request that originally produced this
+// Session. OfferId names the credential offer an authorization code was
+// issued for, when the authorization request carried its issuer_state.
 type Session struct {
 	Subject              string
 	ClientId             string
@@ -26,6 +28,7 @@ type Session struct {
 	Scope                string
 	OfferId              string
 	VaultToken           *vault.AccessToken
+	Claims               map[string]any
 	AuthorizationDetails []protocol.AuthorizationDetail
 	ExpiresAt            time.Time
 }
@@ -51,6 +54,13 @@ func (s *Session) WithAuthorizationDetails(details []protocol.AuthorizationDetai
 	return s
 }
 
+// WithClaims sets the claims snapshot s' credentials are issued from.
+// Returns s.
+func (s *Session) WithClaims(claims map[string]any) *Session {
+	s.Claims = claims
+	return s
+}
+
 // WithOfferId sets the credential offer s' authorization code was issued
 // for. Returns s.
 func (s *Session) WithOfferId(offerId string) *Session {
@@ -61,6 +71,17 @@ func (s *Session) WithOfferId(offerId string) *Session {
 // Expired reports whether s is past its ExpiresAt.
 func (s *Session) Expired() bool {
 	return time.Now().After(s.ExpiresAt)
+}
+
+// Private -------------------------------------------------------------------------------------------------------------
+
+// requireVaultToken returns s' Vault token, or an insufficient_scope error
+// for a session backed by a claims snapshot instead.
+func (s *Session) requireVaultToken() (*vault.AccessToken, error) {
+	if s.VaultToken == nil {
+		return nil, protocol.NewErrorResponse(protocol.ErrorInsufficientScope, "no Vault token behind this access token")
+	}
+	return s.VaultToken, nil
 }
 
 // SessionStore ===================================================================================================================
