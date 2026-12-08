@@ -21,6 +21,8 @@ type AppConfig struct {
 
 	CredentialConfigurations []CredentialConfig
 	Scopes                   []ScopeConfig
+
+	TrustedIssuers []TrustedIssuerConfig
 }
 
 func NewAppConfig() (*AppConfig, error) {
@@ -65,6 +67,11 @@ func NewAppConfig() (*AppConfig, error) {
 	}
 	if err := v.UnmarshalKey("Scopes", &cfg.Scopes); err != nil {
 		return nil, fmt.Errorf("common: decode Scopes: %w", err)
+	}
+
+	// Credential issuers the verifier trusts
+	if err := v.UnmarshalKey("Oid4vp.TrustedIssuers", &cfg.TrustedIssuers); err != nil {
+		return nil, fmt.Errorf("common: decode Oid4vp.TrustedIssuers: %w", err)
 	}
 	if err := cfg.validateCredentialConfigurations(); err != nil {
 		return nil, err

@@ -16,6 +16,7 @@ import (
 	"github.com/go-jose/go-jose/v4/jwt"
 	co "github.com/tdiesler/nessus-oid4vc-go/pkg/common"
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/jwtvc"
+	"github.com/tdiesler/nessus-oid4vc-go/pkg/oid4vp"
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/protocol"
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/sdjwt"
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/vault"
@@ -55,6 +56,7 @@ type CredentialIssuer struct {
 	nonces     *NonceStore
 	offers     *OfferStore
 	signer     *TransitSigner
+	verifier   *oid4vp.Verifier
 	listener   net.Listener
 	httpServer *http.Server
 }
@@ -95,7 +97,7 @@ func NewCredentialIssuer(baseUrl string) (*CredentialIssuer, error) {
 		return nil, err
 	}
 
-	return &CredentialIssuer{
+	ci := &CredentialIssuer{
 		Issuer:   baseUrl,
 		BaseURL:  baseUrl,
 		cfg:      cfg,
@@ -105,7 +107,14 @@ func NewCredentialIssuer(baseUrl string) (*CredentialIssuer, error) {
 		offers:   NewOfferStore(),
 		listener: listener,
 		signer:   signer,
-	}, nil
+	}
+
+	// Serve an OpenID4VP verifier alongside, authenticating its requesting
+	// parties through this server's own sessions
+	if ci.verifier, err = oid4vp.NewVerifier(baseUrl, ci, cfg.TrustedIssuers); err != nil {
+		return nil, err
+	}
+	return ci, nil
 }
 
 // NewCredentialIssuerFromConfig constructs a CredentialIssuer using
@@ -466,6 +475,21 @@ func (ci *CredentialIssuer) ResolveCredentialOffer(nonce string) (*protocol.Cred
 	return &offer.CredentialOffer, nil
 }
 
+// ResolveSession resolves accessToken to its session's username and Vault
+// token; a session backed by a claims snapshot has no Vault token and
+// doesn't resolve.
+func (ci *CredentialIssuer) ResolveSession(accessToken string) (string, *vault.AccessToken, error) {
+	session, err := ci.sessions.Session(accessToken)
+	if err != nil {
+		return "", nil, err
+	}
+	vaultToken, err := session.requireVaultToken()
+	if err != nil {
+		return "", nil, err
+	}
+	return session.Subject, vaultToken, nil
+}
+
 // UserInfo returns the UserInfo claims (OIDC Core §5.3) for accessToken's
 // holder: their Vault Identity entity metadata, plus sub and — when
 // accessToken's scope includes "profile" — preferred_username, both the
@@ -517,6 +541,11 @@ func (ci *CredentialIssuer) ValidateAuthorizationRequest(clientId, redirectUri, 
 func (ci *CredentialIssuer) ValidateRedirectUri(clientId, redirectUri string) error {
 	_, err := ci.assertClient(clientId, redirectUri)
 	return err
+}
+
+// Verifier returns the OpenID4VP verifier served alongside ci.
+func (ci *CredentialIssuer) Verifier() *oid4vp.Verifier {
+	return ci.verifier
 }
 
 // VerifyKeyProof verifies proofJwt — a holder's self-signed OID4VCI

@@ -15,6 +15,7 @@ func TestAppConfigLoading(t *testing.T) {
 	require.Equal(t, "oid4vc", cfg.OidcProvider)
 	require.Equal(t, "http://localhost:8400/callback", cfg.RedirectUri)
 	require.Equal(t, "http://127.0.0.1:9000", cfg.Oid4vciAddr)
+	require.Equal(t, []TrustedIssuerConfig{{Issuer: "http://127.0.0.1:9000", JwksUri: "http://127.0.0.1:9000/jwks.json"}}, cfg.TrustedIssuers)
 
 	claims := []string{"id", "email", "firstName", "familyName"}
 	ticketClaims := []string{"ticketRef", "passengerName", "flightNumber", "route", "departureDateTime"}

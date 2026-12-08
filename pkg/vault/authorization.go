@@ -136,6 +136,14 @@ func OfferPermissionPath(targetUser, credentialConfigurationId string) string {
 	return "oid4vci/offers/" + targetUser + "/" + credentialConfigurationId
 }
 
+// PresentationRequestPermissionPath returns the Vault ACL path naming the
+// permission to create a presentation request labelled label:
+// oid4vp/requests/<label>. Nothing is stored there; a policy granting
+// "create" on it grants the permission.
+func PresentationRequestPermissionPath(label string) string {
+	return "oid4vp/requests/" + label
+}
+
 func RevokeToken(token string) error {
 	return NewAuthorizationAccessor().RevokeToken(token)
 }

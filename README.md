@@ -52,11 +52,11 @@ Confirmed defaults for the first working slice:
 
 - **Credential formats**: dc+sd-jwt, jwt_vc_json
 - **Issuance flows**: authorization code, pre-authorized code
+- **Presentation**: OID4VP verifier with DCQL queries, direct_post responses
 - **Subject mapping**: Vault Identity Entity => Credential Subject
 
 Deferred to later milestones:
 
-- OID4VP verifier
 - Any actual Vault plugin work
 
 ## Demo

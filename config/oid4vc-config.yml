@@ -7,6 +7,11 @@ Vault:
 Oid4vci:
   Addr: http://127.0.0.1:9000
 
+Oid4vp:
+  TrustedIssuers:
+    - Issuer: http://127.0.0.1:9000
+      JwksUri: http://127.0.0.1:9000/jwks.json
+
 CredentialConfigurations:
   - Id: natural_person_sd
     Format: dc+sd-jwt

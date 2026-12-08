@@ -72,9 +72,10 @@ current as new conventions get established.
   (`oid4vc server run`, e.g. as a pod's process), in the background
   (`oid4vc server start`/`stop`, e.g. for scripts), or inside the REPL,
   which uses an already running one where it finds it.
-- Vault's ACLs make the issuer service's authorization decisions (e.g. who
-  may create which credential offers), evaluated against the caller's own
-  Vault token — the service doesn't grant such permissions itself.
+- Vault's ACLs make the service's authorization decisions (e.g. who may
+  create which credential offers or presentation requests), evaluated
+  against the caller's own Vault token — the service doesn't grant such
+  permissions itself.
 - Confirmed POC defaults: config-driven credential formats (**dc+sd-jwt**
   and **jwt_vc_json**, see `pkg/sdjwt`/`pkg/jwtvc`), the **Authorization
   Code** issuance flow, and **1:1** Vault Identity entity to credential
@@ -86,9 +87,9 @@ current as new conventions get established.
   section(s) they implement in their doc comments; shared protocol types
   no spec defines (e.g. Keycloak's create-credential-offer response) name
   where their shape comes from instead.
-- `pkg/oid4vci`'s core protocol logic is separated from its `net/http`
-  transport: `handlers.go` is the only file in the package that knows about
-  `net/http`. The core logic reports every client-attributable failure as a
+- `pkg/oid4vci`'s and `pkg/oid4vp`'s core protocol logic is separated from
+  their `net/http` transport: `handlers.go` is the only file in each
+  package that knows about `net/http`. The core logic reports every client-attributable failure as a
   `protocol.ErrorResponse` carrying the spec's error code; `handlers.go`
   renders it in the form the endpoint's spec requires, and treats any other
   error as internal (500 `server_error`, details logged, not returned).

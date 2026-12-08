@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	co "github.com/tdiesler/nessus-oid4vc-go/pkg/common"
+	"github.com/tdiesler/nessus-oid4vc-go/pkg/oid4vp"
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/protocol"
 )
 
@@ -17,7 +18,8 @@ import (
 // /authorize and /token (the Authorization Code, refresh_token, and
 // pre-authorized_code grants),
 // /userinfo, /revoke, the JWKS document /token's id_tokens verify
-// against, and credential offer creation and resolution. This file holds every HTTP-specific concern (routes,
+// against, credential offer creation and resolution, and the OpenID4VP
+// verifier's routes (see oid4vp.RegisterHandlers). This file holds every HTTP-specific concern (routes,
 // request/response encoding), kept separate from CredentialIssuer's own
 // protocol logic. Errors the protocol logic reports as a
 // protocol.ErrorResponse are rendered in the form each endpoint's spec
@@ -37,6 +39,7 @@ func NewMux(ci *CredentialIssuer) *http.ServeMux {
 	mux.HandleFunc("POST /revoke", handleRevoke(ci))
 	mux.HandleFunc("GET /userinfo", handleUserInfo(ci))
 	mux.HandleFunc("GET /jwks.json", handleJWKS(ci))
+	oid4vp.RegisterHandlers(mux, ci.verifier)
 	return mux
 }
 

@@ -397,8 +397,19 @@ path "sys/leases/revoke/database/creds/checkin-desk/*" {
 }
 EOF
 
+# Check-in staff also verify passengers' presentations: the verifier asks
+# Vault, with the caller's own token, for its capabilities on
+# oid4vp/requests/<label> and requires "create".
+#
+echo "Writing policy 'checkin-verify' ..."
+vault policy write checkin-verify - >/dev/null <<'EOF'
+path "oid4vp/requests/checkin" {
+  capabilities = ["create"]
+}
+EOF
+
 echo "Creating identity group 'checkin-staff' ..."
-vault write identity/group name=checkin-staff policies="checkin-desk-creds,credential-offer-create" >/dev/null
+vault write identity/group name=checkin-staff policies="checkin-desk-creds,checkin-verify,credential-offer-create" >/dev/null
 
 echo "Adding 'max' to identity group 'checkin-staff' ..."
 add_group_member checkin-staff "$(vault read -field=id identity/entity/name/max)"

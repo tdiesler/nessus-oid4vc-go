@@ -9,6 +9,7 @@ import (
 
 	"github.com/go-jose/go-jose/v4"
 	co "github.com/tdiesler/nessus-oid4vc-go/pkg/common"
+	"github.com/tdiesler/nessus-oid4vc-go/pkg/dcql"
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/protocol"
 )
 
@@ -138,6 +139,17 @@ func (w *Wallet) CreateOffer(credentialConfigurationId, targetUser string, preAu
 		}
 	}
 	return offer, nil
+}
+
+// CreatePresentationRequest asks the OpenID4VP verifier served alongside
+// h's issuer to create a presentation request labelled label for query, as
+// h's user — who needs permission to create it.
+func (w *Wallet) CreatePresentationRequest(label string, query *protocol.DcqlQuery) (*protocol.PresentationRequestCreated, error) {
+	conn, err := w.activeSession()
+	if err != nil {
+		return nil, err
+	}
+	return createPresentationRequest(w.issuer.IssuerURL, conn.Token.AccessToken, label, query)
 }
 
 // GetCredential fetches a credential for h's user from h's issuer, naming
@@ -350,6 +362,71 @@ func (w *Wallet) Logout() (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+// Present answers the OpenID4VP presentation request requestUrl with
+// credentials h's user holds with h's issuer: for each credential query
+// the request's DCQL query asks for, the first matching credential — an
+// SD-JWT VC disclosing only the requested claims — bound to the request
+// with the holder key its cnf claim names, POSTed to the request's
+// response_uri. Returns the identifiers of the presented credentials by
+// credential query id.
+func (w *Wallet) Present(requestUrl string) (map[string]string, error) {
+	request, err := protocol.ParsePresentationRequest(requestUrl)
+	if err != nil {
+		return nil, err
+	}
+	conn, ok := w.issuer.Users[w.username]
+	if !ok {
+		return nil, fmt.Errorf("no credentials for %q with issuer %q", w.username, w.issuer.Alias)
+	}
+
+	// Select the requested credentials among those held
+	var held []*dcql.Credential
+	identifiers := map[*dcql.Credential]string{}
+	for identifier, raw := range conn.Credentials {
+		credential, err := dcql.NewCredential(raw)
+		if err != nil {
+			return nil, fmt.Errorf("credential %q: %w", identifier, err)
+		}
+		held = append(held, credential)
+		identifiers[credential] = identifier
+	}
+	selections, err := dcql.Select(request.DcqlQuery, held)
+	if err != nil {
+		return nil, err
+	}
+
+	// Present each, bound to the request with its holder key
+	vpToken := map[string][]string{}
+	presented := map[string]string{}
+	for id, selection := range selections {
+		holderKey, err := holderKeyFor(selection.Credential, conn.Keys)
+		if err != nil {
+			return nil, fmt.Errorf("credential %q: %w", identifiers[selection.Credential], err)
+		}
+		presentation, err := buildPresentation(selection, holderKey, request.ClientId, request.Nonce)
+		if err != nil {
+			return nil, err
+		}
+		vpToken[id] = []string{presentation}
+		presented[id] = identifiers[selection.Credential]
+	}
+	if err := postPresentationResponse(request.ResponseUri, protocol.NewPresentationResponse(vpToken, request.State)); err != nil {
+		return nil, err
+	}
+	return presented, nil
+}
+
+// PresentationResult retrieves, as h's user, the result of the
+// presentation request requestId they created at the OpenID4VP verifier
+// served alongside h's issuer.
+func (w *Wallet) PresentationResult(requestId string) (*protocol.VerificationResult, error) {
+	conn, err := w.activeSession()
+	if err != nil {
+		return nil, err
+	}
+	return fetchVerificationResult(w.issuer.IssuerURL, conn.Token.AccessToken, requestId)
 }
 
 // Save persists h's issuer back to the holder.

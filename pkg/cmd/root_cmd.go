@@ -47,6 +47,8 @@ func NewRootCmd() *cobra.Command {
 		NewShowCmd(),
 		NewSwitchCmd(),
 		NewVcCmd(),
+		NewVerifierCmd(),
+		NewVpCmd(),
 		NewReplCmd())
 	return cmd
 }

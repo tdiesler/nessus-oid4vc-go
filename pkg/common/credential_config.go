@@ -53,3 +53,13 @@ type ScopeConfig struct {
 	Name                       string
 	CredentialConfigurationIds []string
 }
+
+// TrustedIssuerConfig =========================================================================================================
+
+// TrustedIssuerConfig is a credential issuer the verifier accepts
+// credentials from: its Issuer identifier, as credentials name it in their
+// "iss" claim, and the JwksUri its signing keys are published at.
+type TrustedIssuerConfig struct {
+	Issuer  string
+	JwksUri string
+}
