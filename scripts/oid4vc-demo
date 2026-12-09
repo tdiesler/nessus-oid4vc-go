@@ -1,9 +1,9 @@
 #!/bin/zsh
 
 # Interactive airport demo (see demo/airport/README.md): walks the holder
-# through each step's oid4vc commands against the vault issuer, letting
-# every command be edited before it runs. Depends on the state
-# scripts/vault-setup creates.
+# through each step's oid4vc commands against the deployed vault issuer,
+# letting every command be edited before it runs. Depends on the services
+# deployment (helm/) and the state scripts/vault-setup creates.
 #
 # Usage: scripts/oid4vc-demo [--reset]
 #
@@ -17,10 +17,6 @@ PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 OID4VC="${PROJECT_DIR}/bin/oid4vc"
 
 export NESSUS_OID4VC_HOME="${PROJECT_DIR}"
-
-# Ties a server this script starts to this script's process, also from
-# within a command substitution's subshell.
-export NESSUS_OID4VC_CALLER_PID="$$"
 
 ISSUER="vault"
 WALLET_FILE="${PROJECT_DIR}/.config/wallet.${ISSUER}.json"
@@ -158,11 +154,6 @@ _format_cmd() {
   echo "${display}"
 }
 
-# Drops the sessions from the holder's wallet.
-_drop_sessions() {
-  _edit_wallet '.users[]? |= del(.authorization_details, .token)'
-}
-
 # Applies a jq filter to the holder's wallet file, if there is one.
 _edit_wallet() {
   if [[ -f "${WALLET_FILE}" ]]; then
@@ -215,23 +206,6 @@ _run_headless() {
   "$@"
 }
 
-# The vault issuer's sessions live in its process' memory, so the demo's
-# steps share one: an already running issuer, or one started here. Returns
-# 1 when it reuses an already running one, which this script then leaves
-# running.
-_start_issuer() {
-  local output
-  if output="$("${OID4VC}" server start 2>&1)"; then
-    echo "${output}"
-  elif [[ "${output}" == *"already running"* ]]; then
-    echo "Using the already running OID4VCI Server"
-    return 1
-  else
-    echo "${output}" >&2
-    exit 1
-  fi
-}
-
 # ----------------------------------------------------------------------------------------------------------------------
 
 if [[ "${1:-}" == "--reset" ]]; then
@@ -245,12 +219,10 @@ if ! jq -e '.default == true' "${WALLET_FILE}" >/dev/null 2>&1; then
   exit 1
 fi
 
-# A zsh EXIT trap set inside a function fires when that function returns,
-# so the issuer this script starts is stopped from here, on script exit.
-# Sessions the wallet holds can't belong to an issuer started here, so
-# they're dropped.
-if _start_issuer; then
-  trap '"${OID4VC}" server stop' EXIT
-  _drop_sessions
+# The deployed issuer answers.
+ISSUER_URL="$(jq -r '.issuerUrl' "${WALLET_FILE}")"
+if ! curl -sf -m 5 "${ISSUER_URL}/.well-known/openid-credential-issuer" >/dev/null; then
+  echo "The vault issuer at ${ISSUER_URL} isn't reachable (see helm/README.md to deploy it)" >&2
+  exit 1
 fi
 main

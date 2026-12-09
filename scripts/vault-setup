@@ -9,13 +9,15 @@ readonly ROLE_VERIFIER="verifier"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-# Issuer service connection details, as this project's server config
-# (config/oid4vc-config.yml) defines them: the vault issuer's URL, and the
-# OAuth client and redirect URI the holder logs in with. Registered with
-# Vault's own OIDC provider below, and with the holder's wallet at the end.
+# Issuer service connection details: the deployed vault issuer's public URL,
+# as the services deployment (helm/values-services.yaml) defines it, and
+# the OAuth client and redirect URI the holder logs in with, as this
+# project's server config (config/oid4vc-config.yml) defines them.
+# Registered with Vault's own OIDC provider below, and with the holder's
+# wallet at the end.
 command -v yq >/dev/null || { echo "vault-setup requires yq (https://github.com/mikefarah/yq)" >&2; exit 1; }
 CONFIG_FILE="${PROJECT_DIR}/config/oid4vc-config.yml"
-ISSUER_URL="$(yq -e '.Oid4vci.Addr' "${CONFIG_FILE}")"
+ISSUER_URL="$(yq -e '.deployments.issuer.publicUrl' "${PROJECT_DIR}/helm/values-services.yaml")"
 OAUTH_CLIENT_ID="$(yq -e '.Vault.OidcClient' "${CONFIG_FILE}")"
 OAUTH_REDIRECT_URI="$(yq -e '.Vault.RedirectURI' "${CONFIG_FILE}")"
 
@@ -455,10 +457,12 @@ oid4vc() {
   "${PROJECT_DIR}/bin/oid4vc" "$@"
 }
 
-# The holder steps below talk to the vault issuer, whose sessions live in
-# its process' memory — so run one issuer for all of them, in the
-# background until server stop (or this script's exit).
-oid4vc server start
+# The deployed issuer caches its Transit key and its own Vault token from
+# startup, both recreated above — so restart it before the holder steps
+# talk to it.
+echo "Restarting the deployed vault issuer ..."
+kubectl --context=rancher-desktop rollout restart deployment/oid4vc-issuer >/dev/null
+kubectl --context=rancher-desktop rollout status deployment/oid4vc-issuer --timeout=120s >/dev/null
 
 echo "Registering issuer 'vault' with the holder wallet ..."
 
@@ -472,8 +476,6 @@ oid4vc login --user alice --password password --scope "natural_person"
 
 oid4vc vc get --user alice --credential-identifier "natural_person_jwt_0000"
 oid4vc vc get --user alice --credential-identifier "natural_person_sd_0000"
-
-oid4vc server stop
 
 echo
 echo "Vault setup complete"

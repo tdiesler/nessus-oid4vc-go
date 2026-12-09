@@ -67,10 +67,13 @@ current as new conventions get established.
   Everything else it does in Vault uses the caller's own token.
 - The holder's wallet issuer configuration (`.config/wallet.<alias>.json`)
   is created by the setup scripts through `oid4vc issuer add`, from
-  connection details each script owns — `scripts/vault-setup` reads them
-  from the server config (`config/oid4vc-config.yml`, the authority),
-  `scripts/keycloak-setup` declares them at its top. The CLI doesn't create
-  wallet configuration itself.
+  connection details each script owns — `scripts/vault-setup` reads the
+  deployed issuer's public URL from the services deployment
+  (`helm/values-services.yaml`) and the OAuth client details from the
+  server config (`config/oid4vc-config.yml`), `scripts/keycloak-setup`
+  declares them at its top. The CLI doesn't create wallet configuration
+  itself. The holder side — setup and demo — talks to the deployed
+  services; only tests run their own local issuer.
 - The vault issuer's sessions live in its process' memory, so one-shot CLI
   invocations never start one implicitly: it runs in the foreground
   (`oid4vc server run`, e.g. as a pod's process), in the background
