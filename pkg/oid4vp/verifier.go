@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -15,13 +14,11 @@ import (
 	co "github.com/tdiesler/nessus-oid4vc-go/pkg/common"
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/dcql"
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/protocol"
-	"github.com/tdiesler/nessus-oid4vc-go/pkg/vault"
 )
 
 const (
 
-	// requestTTL is how long a presentation request can be answered, and
-	// its result retrieved.
+	// requestTTL is how long a presentation request can be answered.
 	requestTTL = 10 * time.Minute
 
 	// proofMaxAge bounds how old, or how far in the future, a holder
@@ -33,47 +30,37 @@ const (
 // proofs are accepted with.
 var signingAlgorithms = []jose.SignatureAlgorithm{jose.ES256}
 
-// SessionResolver =====================================================================================================
-
-// SessionResolver resolves a bearer access token to the username and Vault
-// token of the session it was issued for.
-type SessionResolver interface {
-	ResolveSession(accessToken string) (string, *vault.AccessToken, error)
-}
-
 // Verifier ============================================================================================================
 
-// Verifier creates OpenID4VP presentation requests for authenticated
-// requesting parties, verifies wallets' direct_post responses to them, and
-// keeps each request's result for its creator. BaseURL is where its
-// response endpoint is served.
+// Verifier creates OpenID4VP presentation requests for its DCQL query and
+// verifies wallets' direct_post responses to them, answered at its
+// ResponseUri.
 type Verifier struct {
-	BaseURL  string
-	resolver SessionResolver
-	trusted  map[string]string
-	requests *RequestStore
+	ResponseUri string
+	query       *protocol.DcqlQuery
+	trusted     map[string]string
+	requests    *RequestStore
 
 	mu   sync.Mutex
 	jwks map[string]*jose.JSONWebKeySet
 }
 
-// NewVerifier constructs a Verifier served at baseUrl, authenticating
-// requesting parties through resolver and accepting credentials from
-// trustedIssuers.
-func NewVerifier(baseUrl string, resolver SessionResolver, trustedIssuers []co.TrustedIssuerConfig) (*Verifier, error) {
-	if baseUrl == "" || resolver == nil {
-		return nil, fmt.Errorf("oid4vp: a base url and session resolver are required")
+// NewVerifier constructs a Verifier requesting presentations for query,
+// answered at responseUri, accepting credentials from no issuer until
+// WithTrustedIssuer adds one.
+func NewVerifier(responseUri string, query *protocol.DcqlQuery) (*Verifier, error) {
+	if responseUri == "" || query == nil {
+		return nil, fmt.Errorf("oid4vp: a response uri and dcql query are required")
 	}
-	trusted := make(map[string]string, len(trustedIssuers))
-	for _, ti := range trustedIssuers {
-		trusted[ti.Issuer] = ti.JwksUri
+	if err := query.Validate(); err != nil {
+		return nil, err
 	}
 	return &Verifier{
-		BaseURL:  baseUrl,
-		resolver: resolver,
-		trusted:  trusted,
-		requests: NewRequestStore(),
-		jwks:     map[string]*jose.JSONWebKeySet{},
+		ResponseUri: responseUri,
+		query:       query,
+		trusted:     map[string]string{},
+		requests:    NewRequestStore(),
+		jwks:        map[string]*jose.JSONWebKeySet{},
 	}, nil
 }
 
@@ -87,42 +74,20 @@ func (v *Verifier) WithTrustedIssuer(issuer, jwksUri string) *Verifier {
 // ClientId returns v's Client Identifier: its response URI, with the
 // redirect_uri Client Identifier Prefix.
 func (v *Verifier) ClientId() string {
-	return protocol.ClientIdPrefixRedirectUri + v.ResponseUri()
+	return protocol.ClientIdPrefixRedirectUri + v.ResponseUri
 }
 
-// CreateRequest creates a presentation request for query on behalf of
-// accessToken's holder, labelled label. Vault decides whether they may:
-// their own Vault token must hold "create" on
-// vault.PresentationRequestPermissionPath(label).
-func (v *Verifier) CreateRequest(accessToken, label string, query *protocol.DcqlQuery) (*RequestState, error) {
-	creator, vaultToken, err := v.resolver.ResolveSession(accessToken)
-	if err != nil {
-		return nil, err
-	}
-	if label == "" || strings.ContainsAny(label, "/+*") {
-		return nil, protocol.NewErrorResponse(protocol.ErrorInvalidRequest, "invalid presentation request label %q", label)
-	}
-	if err := query.Validate(); err != nil {
-		return nil, protocol.NewErrorResponse(protocol.ErrorInvalidRequest, "%v", err)
-	}
-
-	// Ask Vault whether the caller may create this request
-	capabilities, err := vault.NewAuthorizationAccessor().Capabilities(vaultToken, vault.PresentationRequestPermissionPath(label))
-	if err != nil {
-		return nil, err
-	}
-	if !slices.Contains(capabilities, "create") {
-		return nil, protocol.NewErrorResponse(protocol.ErrorInsufficientScope, "not permitted to create a %q presentation request", label)
-	}
-
-	// Create the request with a fresh id, nonce, and state
-	var id, nonce, state string
-	for _, value := range []*string{&id, &nonce, &state} {
+// CreateRequest creates a fresh presentation request for v's DCQL query,
+// with its own nonce and state.
+func (v *Verifier) CreateRequest() (*RequestState, error) {
+	var nonce, state string
+	var err error
+	for _, value := range []*string{&nonce, &state} {
 		if *value, err = randomValue(); err != nil {
 			return nil, err
 		}
 	}
-	request := NewRequestState(id, label, creator, protocol.NewPresentationRequest(v.ResponseUri(), nonce, state, query), requestTTL)
+	request := NewRequestState(protocol.NewPresentationRequest(v.ResponseUri, nonce, state, v.query), requestTTL)
 	v.requests.Put(request)
 	return request, nil
 }
@@ -131,41 +96,19 @@ func (v *Verifier) CreateRequest(accessToken, label string, query *protocol.Dcql
 // requests, named by its state, which it answers once: each presentation
 // must verify against its issuer's trusted keys, be bound to the
 // credential's holder key, the request's nonce, and v's Client Identifier,
-// and together they must satisfy the request's DCQL query. The outcome is
-// recorded as the request's result; a rejection is also returned as an
-// invalid_request error.
-func (v *Verifier) HandleResponse(response *protocol.PresentationResponse) error {
+// and together they must satisfy v's DCQL query. Returns the verified
+// credentials by credential query id; a rejection is an invalid_request
+// error.
+func (v *Verifier) HandleResponse(response *protocol.PresentationResponse) (map[string]*VerifiedCredential, error) {
 	request, err := v.requests.Answer(response.State)
 	if err != nil {
-		return protocol.NewErrorResponse(protocol.ErrorInvalidRequest, "%v", err)
+		return nil, protocol.NewErrorResponse(protocol.ErrorInvalidRequest, "%v", err)
 	}
-
 	credentials, err := v.verifyResponse(request.Request, response)
 	if err != nil {
-		v.requests.SetResult(request, protocol.NewVerificationResult(protocol.VerificationStatusRejected).WithError(err))
-		return protocol.NewErrorResponse(protocol.ErrorInvalidRequest, "%v", err)
+		return nil, protocol.NewErrorResponse(protocol.ErrorInvalidRequest, "%v", err)
 	}
-	v.requests.SetResult(request, protocol.NewVerificationResult(protocol.VerificationStatusVerified).WithCredentials(credentials))
-	return nil
-}
-
-// ResponseUri returns the URI wallets POST their responses to.
-func (v *Verifier) ResponseUri() string {
-	return v.BaseURL + "/oid4vp/response"
-}
-
-// Result returns the result of the request with requestId to
-// accessToken's holder, who must have created it.
-func (v *Verifier) Result(accessToken, requestId string) (*protocol.VerificationResult, error) {
-	username, _, err := v.resolver.ResolveSession(accessToken)
-	if err != nil {
-		return nil, err
-	}
-	request, err := v.requests.ById(requestId)
-	if err != nil || request.Creator != username {
-		return nil, protocol.NewErrorResponse(protocol.ErrorInvalidRequest, "unknown or expired presentation request %q", requestId)
-	}
-	return request.Result, nil
+	return credentials, nil
 }
 
 // Private -------------------------------------------------------------------------------------------------------------
@@ -255,9 +198,9 @@ func (v *Verifier) verifyJwtVcPresentation(vpJwt, nonce, clientId string) (*dcql
 
 // verifyResponse verifies response's presentations against request,
 // returning the verified credentials by credential query id.
-func (v *Verifier) verifyResponse(request *protocol.PresentationRequest, response *protocol.PresentationResponse) (map[string]*protocol.VerifiedCredential, error) {
+func (v *Verifier) verifyResponse(request *protocol.PresentationRequest, response *protocol.PresentationResponse) (map[string]*VerifiedCredential, error) {
 	presented := map[string][]*dcql.Credential{}
-	verified := map[string]*protocol.VerifiedCredential{}
+	verified := map[string]*VerifiedCredential{}
 	for id, presentations := range response.VpToken {
 		if len(presentations) != 1 {
 			return nil, fmt.Errorf("credential query %q: expected one presentation, got %d", id, len(presentations))
@@ -278,7 +221,7 @@ func (v *Verifier) verifyResponse(request *protocol.PresentationRequest, respons
 		issuer, _ := payload["iss"].(string)
 		subject, _ := payload["sub"].(string)
 		presented[id] = []*dcql.Credential{credential}
-		verified[id] = protocol.NewVerifiedCredential(credential.Format, issuer, subject, credential.Claims)
+		verified[id] = NewVerifiedCredential(credential.Format, issuer, subject, credential.Claims)
 	}
 
 	if err := dcql.Evaluate(request.DcqlQuery, presented); err != nil {
@@ -329,6 +272,24 @@ func (v *Verifier) verifySdJwtPresentation(presentation, nonce, clientId string)
 		return nil, nil, err
 	}
 	return credential, payload, nil
+}
+
+// VerifiedCredential ==================================================================================================
+
+// VerifiedCredential is one verified presentation's credential: its
+// Format, the Issuer that signed it, the Subject it's about, and its
+// Claims — an SD-JWT VC's disclosed payload, or a jwt_vc_json credential's
+// Verifiable Credential object.
+type VerifiedCredential struct {
+	Format  string         `json:"format"`
+	Issuer  string         `json:"issuer"`
+	Subject string         `json:"subject"`
+	Claims  map[string]any `json:"claims"`
+}
+
+// NewVerifiedCredential constructs a VerifiedCredential.
+func NewVerifiedCredential(format, issuer, subject string, claims map[string]any) *VerifiedCredential {
+	return &VerifiedCredential{Format: format, Issuer: issuer, Subject: subject, Claims: claims}
 }
 
 // Functions -----------------------------------------------------------------------------------------------------------

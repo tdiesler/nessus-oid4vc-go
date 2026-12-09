@@ -39,6 +39,33 @@ func TestConnectionAddHolderKey(t *testing.T) {
 	require.Len(t, conn.Keys, 3)
 }
 
+// TestConnectionReplaceCredentialOfferURI checks a fetched offer replaces
+// its offer uri and supersedes held offers from the same issuer for the
+// same credential configurations with the same kind of grant, keeping
+// others — including such an offer with the other kind of grant.
+func TestConnectionReplaceCredentialOfferURI(t *testing.T) {
+	offer := func(issuer string, preAuth bool, configIds ...string) *protocol.CredentialOffer {
+		offer := &protocol.CredentialOffer{CredentialIssuer: issuer, CredentialConfigurationIds: configIds}
+		if preAuth {
+			offer.Grants.PreAuthorizedCode = &protocol.PreAuthorizedCodeGrant{PreAuthorizedCode: "code"}
+		}
+		return offer
+	}
+	conn := NewConnection("client")
+	older := offer("https://issuer.test", true, "boarding_pass_jwt")
+	authCode := offer("https://issuer.test", false, "boarding_pass_jwt")
+	ticket := offer("https://issuer.test", true, "airline_ticket_jwt")
+	foreign := offer("https://other.test", true, "boarding_pass_jwt")
+	conn.CredentialOffers = []*protocol.CredentialOffer{older, authCode, ticket, foreign}
+	offerURI := protocol.NewCredentialOfferURI("https://issuer.test/credential-offer", "n")
+	conn.AddCredentialOfferURI(offerURI)
+
+	newer := offer("https://issuer.test", true, "boarding_pass_jwt")
+	conn.ReplaceCredentialOfferURI(offerURI, newer)
+	require.Empty(t, conn.CredentialOfferURIs)
+	require.Equal(t, []*protocol.CredentialOffer{authCode, ticket, foreign, newer}, conn.CredentialOffers)
+}
+
 func TestConnectionRoundTripsThroughJSON(t *testing.T) {
 	_, privateKey, err := generator.NewSigningKey(jose.ES256, 0)
 	require.NoError(t, err)

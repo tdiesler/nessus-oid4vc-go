@@ -13,6 +13,9 @@ import (
 // distinct from pkg/oid4vci's and pkg/oauth's own tests, which bind those
 // exact real ports, so all three can run as the separate, concurrent
 // processes `go test ./...` makes of them without colliding.
+// testIssuer is this package's running test CredentialIssuer.
+var testIssuer *oid4vci.CredentialIssuer
+
 const (
 	testOid4vciAddr = "127.0.0.1:9010"
 	testRedirectUri = "http://localhost:8410/callback"
@@ -43,6 +46,7 @@ func TestMain(m *testing.M) {
 	}
 
 	as, err := oid4vci.StartTestIssuer("http://" + testOid4vciAddr)
+	testIssuer = as
 	if err != nil {
 		co.ErrorE(err)
 		os.Exit(1)

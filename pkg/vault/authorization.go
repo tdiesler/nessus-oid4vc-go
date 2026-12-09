@@ -37,6 +37,34 @@ func (s *AuthorizationAccessor) Capabilities(token *AccessToken, path string) ([
 	return capabilities, nil
 }
 
+// EntityName returns the name of the Identity entity token belongs to,
+// looked up with token itself: Vault's default policy lets a token read its
+// own entity.
+func (s *AuthorizationAccessor) EntityName(token *AccessToken) (string, error) {
+	client, err := NewClient(token.Token)
+	if err != nil {
+		return "", err
+	}
+
+	self, err := client.Auth().Token().LookupSelf()
+	if err != nil {
+		return "", fmt.Errorf("look up token: %w", err)
+	}
+	entityId, _ := self.Data["entity_id"].(string)
+	if entityId == "" {
+		return "", fmt.Errorf("look up token: token has no entity")
+	}
+	entity, err := client.Logical().Read("identity/entity/id/" + entityId)
+	if err != nil {
+		return "", fmt.Errorf("read token's entity: %w", err)
+	}
+	if entity == nil {
+		return "", fmt.Errorf("read token's entity: not found")
+	}
+	name, _ := entity.Data["name"].(string)
+	return name, nil
+}
+
 // Login authenticates username/password against Vault's userpass auth method
 // and returns the resulting AccessToken: a real Vault token, scoped by
 // whatever policies are attached to username, usable directly against
@@ -134,14 +162,6 @@ func IsPermissionDenied(err error) bool {
 // stored there; a policy granting "create" on it grants the permission.
 func OfferPermissionPath(targetUser, credentialConfigurationId string) string {
 	return "oid4vci/offers/" + targetUser + "/" + credentialConfigurationId
-}
-
-// PresentationRequestPermissionPath returns the Vault ACL path naming the
-// permission to create a presentation request labelled label:
-// oid4vp/requests/<label>. Nothing is stored there; a policy granting
-// "create" on it grants the permission.
-func PresentationRequestPermissionPath(label string) string {
-	return "oid4vp/requests/" + label
 }
 
 func RevokeToken(token string) error {

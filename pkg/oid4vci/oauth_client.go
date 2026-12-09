@@ -131,6 +131,23 @@ func (c *OAuthClient) CreateCredentialOffer(accessToken, credentialConfiguration
 	return &offer, nil
 }
 
+// CreateCredentialOfferWithVaultToken is CreateCredentialOffer
+// authenticated natively with vaultToken instead of an access token.
+func (c *OAuthClient) CreateCredentialOfferWithVaultToken(vaultToken, credentialConfigurationId, targetUser string, preAuth, txCode bool) (*protocol.CredentialOfferURI, error) {
+	offerRequest := protocol.NewCreateCredentialOfferRequest(credentialConfigurationId, targetUser).
+		WithPreAuthorized(preAuth).
+		WithTxCode(txCode)
+	req := co.NewHttpGetRequest(c.baseUrl + "/protocol/oid4vc/create-credential-offer")
+	req.Params = offerRequest.ToValues()
+	req.WithVaultToken(vaultToken)
+
+	offer, err := req.Fetch[protocol.CredentialOfferURI](c.httpClient)
+	if err != nil {
+		return nil, fmt.Errorf("create credential offer: %w", err)
+	}
+	return &offer, nil
+}
+
 // ExchangeCode redeems code at /token, identifying itself as c.clientId.
 func (c *OAuthClient) ExchangeCode(code string) (*protocol.TokenResponse, error) {
 	token, err := protocol.NewAuthorizationCodeTokenRequest(c.baseUrl+"/token", c.clientId, code, c.redirectUri).Send(c.httpClient)

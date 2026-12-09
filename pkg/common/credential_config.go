@@ -33,16 +33,17 @@ type CredentialConfig struct {
 // secret/<Path>, with Path's ClaimsMapperSubject placeholder replaced by
 // the subject's username (e.g. subjects/{subject}/natural_person);
 // ClaimsMapperEntity reads the subject's Vault Identity entity metadata;
-// ClaimsMapperDatabase connects to the Postgres database at Url with
+// ClaimsMapperDatabase connects to the Postgres database Database names
+// (see AppConfig.Databases) with
 // credentials from Vault's database secrets engine role Role, and runs
 // Query with the subject's username as its $1 parameter — its one result
 // row's columns, by name, are the claims.
 type ClaimsMapperConfig struct {
-	Type  string
-	Path  string
-	Url   string
-	Role  string
-	Query string
+	Type     string
+	Path     string
+	Database string
+	Role     string
+	Query    string
 }
 
 // ScopeConfig ==================================================================================================================
@@ -54,13 +55,39 @@ type ScopeConfig struct {
 	CredentialConfigurationIds []string
 }
 
-// TrustedIssuerConfig =========================================================================================================
+// CheckinConfig ===============================================================================================================
 
-// TrustedIssuerConfig is a further credential issuer the verifier accepts
-// credentials from, beyond the issuer it's served alongside: its Issuer
-// identifier, as credentials name it in their "iss" claim, and the JwksUri
-// its signing keys are published at.
-type TrustedIssuerConfig struct {
-	Issuer  string
-	JwksUri string
+// CheckinConfig configures the check-in service: its public URL Addr — the
+// base of its request endpoint and of its verifier's response_uri — and
+// the address it listens on, Bind (Addr's host when empty); the IssuerUrl
+// of the vault issuer it trusts and issues boarding passes through; the
+// DbUrl of its check-in database (the connection its configured database
+// name resolves to, see AppConfig.Databases); the file, relative to the config
+// directory, holding the DCQL query it requests presentations with; and
+// how it logs in to Vault: as itself through the Kubernetes auth role
+// VaultKubernetesRole when set, otherwise as the userpass user VaultUser
+// with VaultPassword.
+type CheckinConfig struct {
+	Addr          string
+	Bind          string
+	IssuerUrl     string
+	DbUrl         string
+	DcqlQuery     string
+	VaultUser     string
+	VaultPassword string
+
+	VaultKubernetesRole string
+}
+
+// NewCheckinConfig constructs a CheckinConfig logging in to Vault as the
+// userpass user vaultUser.
+func NewCheckinConfig(addr, bind, issuerUrl, dbUrl, dcqlQuery, vaultUser, vaultPassword string) CheckinConfig {
+	return CheckinConfig{Addr: addr, Bind: bind, IssuerUrl: issuerUrl, DbUrl: dbUrl, DcqlQuery: dcqlQuery, VaultUser: vaultUser, VaultPassword: vaultPassword}
+}
+
+// WithVaultKubernetesRole has c log in to Vault through the Kubernetes auth
+// role instead, when non-empty. Returns c.
+func (c CheckinConfig) WithVaultKubernetesRole(role string) CheckinConfig {
+	c.VaultKubernetesRole = role
+	return c
 }

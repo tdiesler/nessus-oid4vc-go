@@ -1,0 +1,72 @@
+{{- with .Values.deployments.checkin }}
+---
+
+# Check-in ServiceAccount: the identity the check-in service logs in to
+# Vault with (Kubernetes auth method)
+#
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: oid4vc-checkin
+---
+
+# Check-in Deployment: the airport demo's check-in service — a verifier
+# wallets present their airline ticket and passport to, issuing boarding
+# passes through the issuer
+#
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: oid4vc-checkin
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: oid4vc-checkin
+  template:
+    metadata:
+      annotations:
+        revision: "{{ $.Release.Revision }}"
+      labels:
+        app.kubernetes.io/name: oid4vc-checkin
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/release: {{ $.Release.Name }}
+    spec:
+      serviceAccountName: oid4vc-checkin
+      containers:
+        - name: oid4vc-checkin
+          image: {{ .image }}:{{ .version }}
+          imagePullPolicy: {{ .pullPolicy }}
+          args: [ "checkin", "run" ]
+          env:
+            - name: VAULT_ADDR
+              value: "http://vault:8200"
+            - name: NESSUS_OID4VC_VAULT_KUBERNETESROLE
+              value: "checkin"
+            - name: NESSUS_OID4VC_CHECKIN_ADDR
+              value: {{ .publicUrl | quote }}
+            - name: NESSUS_OID4VC_CHECKIN_BIND
+              value: "0.0.0.0:9010"
+            - name: NESSUS_OID4VC_CHECKIN_ISSUERURL
+              value: "http://oid4vc-issuer:9000"
+            - name: NESSUS_OID4VC_DATABASES_CHECKIN
+              value: "postgres://postgres:5432/checkin?sslmode=disable"
+          ports:
+            - containerPort: 9010
+---
+
+# Check-in Service
+#
+apiVersion: v1
+kind: Service
+metadata:
+  name: oid4vc-checkin
+spec:
+  type: NodePort
+  ports:
+    - port: 9010
+      nodePort: {{ .nodePort }}
+  selector:
+    app.kubernetes.io/name: oid4vc-checkin
+---
+{{- end }}

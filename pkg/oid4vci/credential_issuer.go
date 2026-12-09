@@ -16,7 +16,6 @@ import (
 	"github.com/go-jose/go-jose/v4/jwt"
 	co "github.com/tdiesler/nessus-oid4vc-go/pkg/common"
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/jwtvc"
-	"github.com/tdiesler/nessus-oid4vc-go/pkg/oid4vp"
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/protocol"
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/sdjwt"
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/vault"
@@ -56,7 +55,6 @@ type CredentialIssuer struct {
 	nonces     *NonceStore
 	offers     *OfferStore
 	signer     *TransitSigner
-	verifier   *oid4vp.Verifier
 	listener   net.Listener
 	httpServer *http.Server
 }
@@ -101,7 +99,7 @@ func NewCredentialIssuer(baseUrl, bindAddr string) (*CredentialIssuer, error) {
 		return nil, err
 	}
 
-	ci := &CredentialIssuer{
+	return &CredentialIssuer{
 		Issuer:   baseUrl,
 		BaseURL:  baseUrl,
 		cfg:      cfg,
@@ -111,14 +109,7 @@ func NewCredentialIssuer(baseUrl, bindAddr string) (*CredentialIssuer, error) {
 		offers:   NewOfferStore(),
 		listener: listener,
 		signer:   signer,
-	}
-
-	// Serve an OpenID4VP verifier alongside, authenticating its requesting
-	// parties through this server's own sessions
-	if ci.verifier, err = oid4vp.NewVerifier(baseUrl, ci, cfg.TrustedIssuers); err != nil {
-		return nil, err
-	}
-	return ci, nil
+	}, nil
 }
 
 // NewCredentialIssuerFromConfig constructs a CredentialIssuer using
@@ -139,16 +130,8 @@ func (ci *CredentialIssuer) WithIssuer(issuer string) *CredentialIssuer {
 
 // Start begins serving on this server's bound listener in the background,
 // returning immediately — the thing a Kubernetes container's entrypoint
-// would call before blocking on its own signal handling. The verifier
-// served alongside trusts ci as an issuer, fetching its keys through the
-// local listener.
+// would call before blocking on its own signal handling.
 func (ci *CredentialIssuer) Start() error {
-	_, port, err := net.SplitHostPort(ci.listener.Addr().String())
-	if err != nil {
-		return err
-	}
-	ci.verifier.WithTrustedIssuer(ci.Issuer, "http://127.0.0.1:"+port+"/jwks.json")
-
 	ci.httpServer = &http.Server{Handler: NewMux(ci)}
 	go func() { _ = ci.httpServer.Serve(ci.listener) }()
 	return nil
@@ -240,43 +223,24 @@ func (ci *CredentialIssuer) CreateCredentialOffer(accessToken, credentialConfigu
 	if err != nil {
 		return nil, err
 	}
-	if txCode && !preAuth {
-		return nil, protocol.NewErrorResponse(protocol.ErrorInvalidRequest, "a tx_code requires a pre-authorized offer")
-	}
-	config, ok := ci.cfg.CredentialConfigurationById(credentialConfigurationId)
-	if !ok {
-		return nil, protocol.NewErrorResponse(protocol.ErrorInvalidRequest, "credential configuration %q not found", credentialConfigurationId)
-	}
-	if targetUser == "" {
-		return nil, protocol.NewErrorResponse(protocol.ErrorInvalidRequest, "a credential offer requires a target user")
-	}
-
-	// Ask Vault whether the caller may create this offer
-	path := vault.OfferPermissionPath(targetUser, credentialConfigurationId)
-	capabilities, err := vault.NewAuthorizationAccessor().Capabilities(session.VaultToken, path)
+	vaultToken, err := session.requireVaultToken()
 	if err != nil {
 		return nil, err
 	}
-	if !slices.Contains(capabilities, "create") {
-		return nil, protocol.NewErrorResponse(protocol.ErrorInsufficientScope, "not permitted to create a %q credential offer for %q", credentialConfigurationId, targetUser)
-	}
+	return ci.createCredentialOffer(session.Subject, vaultToken, credentialConfigurationId, targetUser, preAuth, txCode)
+}
 
-	// Create the offer with its grant
-	offer, err := NewOfferState(ci.Issuer, []string{credentialConfigurationId}, targetUser, session.Subject, offerTTL)
+// CreateCredentialOfferWithVaultToken is CreateCredentialOffer for a
+// caller authenticating natively with their own Vault token instead of an
+// access token — a backend service that knows this issuer is backed by
+// Vault. The offer's creator is the token's own Identity entity.
+func (ci *CredentialIssuer) CreateCredentialOfferWithVaultToken(token, credentialConfigurationId, targetUser string, preAuth, txCode bool) (*protocol.CredentialOfferURI, error) {
+	vaultToken := vault.NewAccessToken(token)
+	creator, err := vault.NewAuthorizationAccessor().EntityName(vaultToken)
 	if err != nil {
-		return nil, protocol.NewErrorResponse(protocol.ErrorInvalidRequest, "%v", err)
+		return nil, protocol.NewErrorResponse(protocol.ErrorInvalidToken, "%v", err)
 	}
-	offer.WithAuthorizationDetails(NewAuthorizationDetails([]string{credentialConfigurationId}))
-	if !preAuth {
-		offer.WithAuthorizationCodeGrant()
-	} else if err := ci.withPreAuthorizedCodeGrant(offer, session, config, txCode); err != nil {
-		return nil, err
-	}
-	ci.offers.Put(offer)
-
-	offerURI := protocol.NewCredentialOfferURI(ci.Issuer+"/credential-offer", offer.Nonce)
-	offerURI.TxCode = offer.TxCode
-	return offerURI, nil
+	return ci.createCredentialOffer(creator, vaultToken, credentialConfigurationId, targetUser, preAuth, txCode)
 }
 
 // ExchangeCode redeems code for an access token and a signed id_token,
@@ -487,21 +451,6 @@ func (ci *CredentialIssuer) ResolveCredentialOffer(nonce string) (*protocol.Cred
 	return &offer.CredentialOffer, nil
 }
 
-// ResolveSession resolves accessToken to its session's username and Vault
-// token; a session backed by a claims snapshot has no Vault token and
-// doesn't resolve.
-func (ci *CredentialIssuer) ResolveSession(accessToken string) (string, *vault.AccessToken, error) {
-	session, err := ci.sessions.Session(accessToken)
-	if err != nil {
-		return "", nil, err
-	}
-	vaultToken, err := session.requireVaultToken()
-	if err != nil {
-		return "", nil, err
-	}
-	return session.Subject, vaultToken, nil
-}
-
 // UserInfo returns the UserInfo claims (OIDC Core §5.3) for accessToken's
 // holder: their Vault Identity entity metadata, plus sub and — when
 // accessToken's scope includes "profile" — preferred_username, both the
@@ -553,11 +502,6 @@ func (ci *CredentialIssuer) ValidateAuthorizationRequest(clientId, redirectUri, 
 func (ci *CredentialIssuer) ValidateRedirectUri(clientId, redirectUri string) error {
 	_, err := ci.assertClient(clientId, redirectUri)
 	return err
-}
-
-// Verifier returns the OpenID4VP verifier served alongside ci.
-func (ci *CredentialIssuer) Verifier() *oid4vp.Verifier {
-	return ci.verifier
 }
 
 // VerifyKeyProof verifies proofJwt — a holder's self-signed OID4VCI
@@ -633,6 +577,48 @@ func (ci *CredentialIssuer) assertClient(clientId, redirectUri string) (*Client,
 	return client, nil
 }
 
+// createCredentialOffer creates CreateCredentialOffer's offer for creator,
+// whose own Vault token vaultToken Vault decides with.
+func (ci *CredentialIssuer) createCredentialOffer(creator string, vaultToken *vault.AccessToken, credentialConfigurationId, targetUser string, preAuth, txCode bool) (*protocol.CredentialOfferURI, error) {
+	if txCode && !preAuth {
+		return nil, protocol.NewErrorResponse(protocol.ErrorInvalidRequest, "a tx_code requires a pre-authorized offer")
+	}
+	config, ok := ci.cfg.CredentialConfigurationById(credentialConfigurationId)
+	if !ok {
+		return nil, protocol.NewErrorResponse(protocol.ErrorInvalidRequest, "credential configuration %q not found", credentialConfigurationId)
+	}
+	if targetUser == "" {
+		return nil, protocol.NewErrorResponse(protocol.ErrorInvalidRequest, "a credential offer requires a target user")
+	}
+
+	// Ask Vault whether the caller may create this offer
+	path := vault.OfferPermissionPath(targetUser, credentialConfigurationId)
+	capabilities, err := vault.NewAuthorizationAccessor().Capabilities(vaultToken, path)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.Contains(capabilities, "create") {
+		return nil, protocol.NewErrorResponse(protocol.ErrorInsufficientScope, "not permitted to create a %q credential offer for %q", credentialConfigurationId, targetUser)
+	}
+
+	// Create the offer with its grant
+	offer, err := NewOfferState(ci.Issuer, []string{credentialConfigurationId}, targetUser, creator, offerTTL)
+	if err != nil {
+		return nil, protocol.NewErrorResponse(protocol.ErrorInvalidRequest, "%v", err)
+	}
+	offer.WithAuthorizationDetails(NewAuthorizationDetails([]string{credentialConfigurationId}))
+	if !preAuth {
+		offer.WithAuthorizationCodeGrant()
+	} else if err := ci.withPreAuthorizedCodeGrant(offer, vaultToken, config, txCode); err != nil {
+		return nil, err
+	}
+	ci.offers.Put(offer)
+
+	offerURI := protocol.NewCredentialOfferURI(ci.Issuer+"/credential-offer", offer.Nonce)
+	offerURI.TxCode = offer.TxCode
+	return offerURI, nil
+}
+
 // issueTokens mints a fresh access token, refresh token, and — when scope
 // includes "openid" — id_token for subject/clientId/redirectUri/scope,
 // bound to vaultToken and granting authorizationDetails: the shared
@@ -694,7 +680,7 @@ func (ci *CredentialIssuer) subjectClaims(session *Session, config co.Credential
 	if session.Claims != nil {
 		return session.Claims, nil
 	}
-	accessor, err := newCredentialClaimsAccessor(config.ClaimsMapper)
+	accessor, err := newCredentialClaimsAccessor(config.ClaimsMapper, ci.cfg.Databases)
 	if err != nil {
 		return nil, fmt.Errorf("credential configuration %q: %w", config.Id, err)
 	}
@@ -707,23 +693,23 @@ func (ci *CredentialIssuer) subjectClaims(session *Session, config co.Credential
 
 // withPreAuthorizedCodeGrant adds a pre-authorized_code grant to offer: a
 // code wrapping a snapshot of offer's target user's claims, read through
-// config's claims mapper authenticated as session's Vault token, and —
+// config's claims mapper authenticated as the creator's vaultToken, and —
 // with txCode — a generated transaction code.
-func (ci *CredentialIssuer) withPreAuthorizedCodeGrant(offer *OfferState, session *Session, config co.CredentialConfig, txCode bool) error {
-	accessor, err := newCredentialClaimsAccessor(config.ClaimsMapper)
+func (ci *CredentialIssuer) withPreAuthorizedCodeGrant(offer *OfferState, vaultToken *vault.AccessToken, config co.CredentialConfig, txCode bool) error {
+	accessor, err := newCredentialClaimsAccessor(config.ClaimsMapper, ci.cfg.Databases)
 	if err != nil {
 		return fmt.Errorf("credential configuration %q: %w", config.Id, err)
 	}
 
 	// Snapshot the claims with the creator's token
-	claims, err := accessor.ReadClaims(session.VaultToken, offer.TargetUser)
+	claims, err := accessor.ReadClaims(vaultToken, offer.TargetUser)
 	if vault.IsPermissionDenied(err) {
 		return protocol.NewErrorResponse(protocol.ErrorInsufficientScope, "not permitted to read the offered claims: %v", err)
 	}
 	if err != nil {
 		return err
 	}
-	code, err := vault.NewAuthorizationAccessor().WrapPreAuthorizedClaims(session.VaultToken, claims, offerTTL)
+	code, err := vault.NewAuthorizationAccessor().WrapPreAuthorizedClaims(vaultToken, claims, offerTTL)
 	if err != nil {
 		return err
 	}

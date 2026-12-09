@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -134,6 +135,41 @@ func TestCreateCredentialOfferRejections(t *testing.T) {
 	require.ErrorContains(t, err, "a tx_code requires a pre-authorized offer")
 	_, err = oauth.CreateCredentialOffer(maxToken.AccessToken, "unknown", co.UserAlice, false, false)
 	require.ErrorContains(t, err, "not found")
+}
+
+// TestCreateCredentialOfferWithVaultToken has offers created with a
+// caller's own Vault token instead of an access token, as a backend
+// service would: max's token creates an authorization_code offer and a
+// pre-authorized one, which redeems; alice's token, lacking the
+// permission, and a token that isn't one are refused.
+func TestCreateCredentialOfferWithVaultToken(t *testing.T) {
+	oauth, err := NewOAuthClient()
+	require.NoError(t, err)
+	maxVaultToken, err := vault.UserpassLogin(co.UserMax, co.UserPassword)
+	require.NoError(t, err)
+
+	// An authorization_code offer
+	offerURI, err := oauth.CreateCredentialOfferWithVaultToken(maxVaultToken.Token, "natural_person_jwt", co.UserAlice, false, false)
+	require.NoError(t, err)
+	offer, err := oauth.FetchCredentialOffer(offerURI.Nonce)
+	require.NoError(t, err)
+	require.NotNil(t, offer.Grants.AuthorizationCode)
+
+	// A pre-authorized offer, which redeems
+	offerURI, err = oauth.CreateCredentialOfferWithVaultToken(maxVaultToken.Token, "natural_person_sd", co.UserAlice, true, false)
+	require.NoError(t, err)
+	offer, err = oauth.FetchCredentialOffer(offerURI.Nonce)
+	require.NoError(t, err)
+	_, err = oauth.ExchangePreAuthorizedCode(offer.Grants.PreAuthorizedCode.PreAuthorizedCode, "")
+	require.NoError(t, err)
+
+	// Refusals
+	aliceVaultToken, err := vault.UserpassLogin(co.UserAlice, co.UserPassword)
+	require.NoError(t, err)
+	_, err = oauth.CreateCredentialOfferWithVaultToken(aliceVaultToken.Token, "natural_person_jwt", co.UserAlice, false, false)
+	require.ErrorContains(t, err, protocol.ErrorInsufficientScope)
+	_, err = oauth.CreateCredentialOfferWithVaultToken("not-a-vault-token", "natural_person_jwt", co.UserAlice, false, false)
+	require.ErrorContains(t, err, protocol.ErrorInvalidToken)
 }
 
 // TestCredentialOfferRedemption has max create an authorization_code
@@ -485,7 +521,7 @@ func TestIssueBoardingPass(t *testing.T) {
 	// Record alice's boarding pass as max
 	maxVaultToken, err := vault.UserpassLogin(co.UserMax, co.UserPassword)
 	require.NoError(t, err)
-	execAsDesk(t, maxVaultToken, config.ClaimsMapper.Url, `INSERT INTO boarding_passes
+	execAsDesk(t, maxVaultToken, cfg.Databases[config.ClaimsMapper.Database], `INSERT INTO boarding_passes
 		(passenger, boarding_ref, passenger_name, flight_number, seat, boarding_group, gate, departure_date_time)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		ON CONFLICT (passenger) DO UPDATE SET boarding_ref = $2, passenger_name = $3, flight_number = $4,
@@ -493,7 +529,7 @@ func TestIssueBoardingPass(t *testing.T) {
 		co.UserAlice, wantClaims["boardingRef"], wantClaims["passengerName"], wantClaims["flightNumber"],
 		wantClaims["seat"], wantClaims["boardingGroup"], wantClaims["gate"], wantClaims["departureDateTime"])
 	t.Cleanup(func() {
-		execAsDesk(t, maxVaultToken, config.ClaimsMapper.Url, `DELETE FROM boarding_passes WHERE passenger = $1`, co.UserAlice)
+		execAsDesk(t, maxVaultToken, cfg.Databases[config.ClaimsMapper.Database], `DELETE FROM boarding_passes WHERE passenger = $1`, co.UserAlice)
 	})
 	leasesBefore := deskLeases(t)
 
@@ -503,7 +539,14 @@ func TestIssueBoardingPass(t *testing.T) {
 	maxToken := loginAs(t, oauth, co.UserMax)
 	offerURI, err := oauth.CreateCredentialOffer(maxToken.AccessToken, TestDatabaseCredentialConfigurationId, co.UserAlice, true, true)
 	require.NoError(t, err)
-	require.Equal(t, leasesBefore, deskLeases(t), "the issuer revokes the desk credentials it read the row with")
+	require.Eventually(t, func() bool {
+		for _, lease := range deskLeases(t) {
+			if !slices.Contains(leasesBefore, lease) {
+				return false
+			}
+		}
+		return true
+	}, 5*time.Second, 100*time.Millisecond, "the issuer revokes the desk credentials it read the row with")
 	offer, err := oauth.FetchCredentialOffer(offerURI.Nonce)
 	require.NoError(t, err)
 

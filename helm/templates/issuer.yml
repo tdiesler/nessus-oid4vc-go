@@ -10,8 +10,7 @@ metadata:
   name: oid4vc-issuer
 ---
 
-# Issuer Deployment: the OID4VCI issuer and the OID4VP verifier served
-# alongside it
+# Issuer Deployment: the OID4VCI issuer
 #
 apiVersion: apps/v1
 kind: Deployment
@@ -25,7 +24,7 @@ spec:
   template:
     metadata:
       annotations:
-        revision: {{ $.Release.Revision }}
+        revision: "{{ $.Release.Revision }}"
       labels:
         app.kubernetes.io/name: oid4vc-issuer
         app.kubernetes.io/managed-by: Helm
@@ -45,6 +44,8 @@ spec:
               value: "{{ .publicUrl }}"
             - name: NESSUS_OID4VC_OID4VCI_BIND
               value: "0.0.0.0:9000"
+            - name: NESSUS_OID4VC_DATABASES_CHECKIN
+              value: "postgres://postgres:5432/checkin?sslmode=disable"
           ports:
             - containerPort: 9000
           readinessProbe:

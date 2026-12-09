@@ -61,10 +61,13 @@ current as new conventions get established.
   external Postgres database Vault doesn't own, per credential
   configuration's claims mapper), and the signer (Transit) — the issuer
   service never holds a private key.
-- Deployed (`helm/`), the issuer authenticates to Vault as itself through
-  Vault's Kubernetes auth method with its pod's service account, whose
-  role only allows its Transit key; run locally, it uses the root token.
-  Everything else it does in Vault uses the caller's own token.
+- Deployed (`helm/`), services authenticate to Vault as themselves through
+  Vault's Kubernetes auth method with their pod's service account — no
+  passwords or tokens in Kubernetes secrets. The issuer's role only allows
+  its Transit key; run locally, it uses the root token. Everything else it
+  does in Vault uses the caller's own token. The check-in service's
+  service account belongs to its own entity, whose group memberships
+  decide what it may do.
 - The holder's wallet issuer configuration (`.config/wallet.<alias>.json`)
   is created by the setup scripts through `oid4vc issuer add`, from
   connection details each script owns — `scripts/vault-setup` reads the
@@ -80,9 +83,8 @@ current as new conventions get established.
   (`oid4vc server start`/`stop`, e.g. for scripts), or inside the REPL,
   which uses an already running one where it finds it.
 - Vault's ACLs make the service's authorization decisions (e.g. who may
-  create which credential offers or presentation requests), evaluated
-  against the caller's own Vault token — the service doesn't grant such
-  permissions itself.
+  create which credential offers), evaluated against the caller's own
+  Vault token — the service doesn't grant such permissions itself.
 - Confirmed POC defaults: config-driven credential formats (**dc+sd-jwt**
   and **jwt_vc_json**, see `pkg/sdjwt`/`pkg/jwtvc`), the **Authorization
   Code** issuance flow, and **1:1** Vault Identity entity to credential

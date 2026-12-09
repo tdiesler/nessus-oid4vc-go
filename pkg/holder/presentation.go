@@ -18,6 +18,66 @@ import (
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/protocol"
 )
 
+// PresentationSummary =================================================================================================
+
+// PresentationSummary is what Wallet.Present did: the Verifier (its
+// Client Identifier) and the DcqlQuery it asked to satisfy, the Presented
+// credentials by credential query, in query id order, and the credential
+// Offer the verifier answered with, if any.
+type PresentationSummary struct {
+	Verifier  string
+	DcqlQuery *protocol.DcqlQuery
+	Presented []PresentedCredential
+	Offer     *protocol.CredentialOfferURI
+}
+
+// NewPresentationSummary constructs a PresentationSummary.
+func NewPresentationSummary(verifier string, query *protocol.DcqlQuery, presented []PresentedCredential) *PresentationSummary {
+	return &PresentationSummary{Verifier: verifier, DcqlQuery: query, Presented: presented}
+}
+
+// PresentedCredential =================================================================================================
+
+// PresentedCredential is one credential Wallet.Present presented: the
+// credential QueryId it answered, the CredentialId it's held under, its
+// Format, the Disclosed claims (dot-joined claim paths), and — for an
+// SD-JWT VC — the selectively disclosable claims Withheld; Full reports a
+// credential presented whole, as a jwt_vc_json credential is.
+type PresentedCredential struct {
+	QueryId      string
+	CredentialId string
+	Format       string
+	Disclosed    []string
+	Withheld     []string
+	Full         bool
+}
+
+// NewPresentedCredential describes selection's credential, held as
+// credentialId, presented for queryId.
+func NewPresentedCredential(queryId, credentialId string, selection *dcql.Selection) PresentedCredential {
+	presented := PresentedCredential{
+		QueryId:      queryId,
+		CredentialId: credentialId,
+		Format:       selection.Credential.Format,
+		Full:         selection.Credential.Format != protocol.FormatDcSdJwt,
+	}
+	disclosed := map[string]bool{}
+	for _, path := range selection.ClaimPaths {
+		components := make([]string, len(path))
+		for i, component := range path {
+			components[i] = fmt.Sprint(component)
+		}
+		presented.Disclosed = append(presented.Disclosed, strings.Join(components, "."))
+		disclosed[components[0]] = true
+	}
+	for _, name := range selection.Credential.DisclosableClaims() {
+		if !disclosed[name] {
+			presented.Withheld = append(presented.Withheld, name)
+		}
+	}
+	return presented
+}
+
 // Functions -----------------------------------------------------------------------------------------------------------
 
 // buildPresentation builds the presentation of selection's credential to
@@ -38,28 +98,6 @@ func buildPresentation(selection *dcql.Selection, holderKey jose.JSONWebKey, cli
 	return signHolderJWT(holderKey, "JWT", protocol.NewVpJwtClaims(now, clientId, nonce, selection.Credential.Raw))
 }
 
-// createPresentationRequest asks the verifier at baseUrl, authenticated
-// with accessToken, to create a presentation request labelled label for
-// query.
-func createPresentationRequest(baseUrl, accessToken, label string, query *protocol.DcqlQuery) (*protocol.PresentationRequestCreated, error) {
-	data, err := json.Marshal(protocol.NewCreatePresentationRequest(label, query))
-	if err != nil {
-		return nil, err
-	}
-	req, err := http.NewRequest(http.MethodPost, baseUrl+"/oid4vp/requests", bytes.NewReader(data))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+accessToken)
-
-	var created protocol.PresentationRequestCreated
-	if err := doJSON(req, http.StatusCreated, &created); err != nil {
-		return nil, fmt.Errorf("create presentation request: %w", err)
-	}
-	return &created, nil
-}
-
 // decodeJSONSegment base64url-decodes a JWT segment into a JSON object.
 func decodeJSONSegment(segment string) (map[string]any, error) {
 	raw, err := base64.RawURLEncoding.DecodeString(segment)
@@ -71,40 +109,6 @@ func decodeJSONSegment(segment string) (map[string]any, error) {
 		return nil, err
 	}
 	return out, nil
-}
-
-// doJSON sends req, requiring wantStatus, and decodes the JSON response
-// into out.
-func doJSON(req *http.Request, wantStatus int, out any) error {
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return err
-	}
-	if resp.StatusCode != wantStatus {
-		return fmt.Errorf("%s: %s", resp.Status, strings.TrimSpace(string(body)))
-	}
-	return json.Unmarshal(body, out)
-}
-
-// fetchVerificationResult retrieves the result of the presentation request
-// requestId from the verifier at baseUrl, authenticated with accessToken.
-func fetchVerificationResult(baseUrl, accessToken, requestId string) (*protocol.VerificationResult, error) {
-	req, err := http.NewRequest(http.MethodGet, baseUrl+"/oid4vp/requests/"+requestId, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Authorization", "Bearer "+accessToken)
-
-	var result protocol.VerificationResult
-	if err := doJSON(req, http.StatusOK, &result); err != nil {
-		return nil, fmt.Errorf("fetch presentation result: %w", err)
-	}
-	return &result, nil
 }
 
 // holderKeyFor returns, among keys, the one credential's cnf claim binds
@@ -139,22 +143,50 @@ func holderKeyFor(credential *dcql.Credential, keys []jose.JSONWebKey) (jose.JSO
 }
 
 // postPresentationResponse POSTs response to responseUri with Response
-// Mode direct_post.
-func postPresentationResponse(responseUri string, response *protocol.PresentationResponse) error {
+// Mode direct_post, returning the Verifier's answer.
+func postPresentationResponse(responseUri string, response *protocol.PresentationResponse) (*protocol.DirectPostResponse, error) {
 	values, err := response.ToValues()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	resp, err := http.PostForm(responseUri, values)
 	if err != nil {
-		return fmt.Errorf("post presentation: %w", err)
+		return nil, fmt.Errorf("post presentation: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("presentation rejected: %s: %s", resp.Status, strings.TrimSpace(string(body)))
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
 	}
-	return nil
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("presentation rejected: %s: %s", resp.Status, strings.TrimSpace(string(body)))
+	}
+	var answer protocol.DirectPostResponse
+	if err := json.Unmarshal(body, &answer); err != nil {
+		return nil, fmt.Errorf("decode verifier response: %w", err)
+	}
+	return &answer, nil
+}
+
+// resolvePresentationRequest returns the openid4vp:// presentation request
+// requestUrl names: requestUrl itself, or — for an http(s) URL, a
+// verifier's request endpoint — the fresh request it redirects to.
+func resolvePresentationRequest(requestUrl string) (string, error) {
+	if !strings.HasPrefix(requestUrl, "http://") && !strings.HasPrefix(requestUrl, "https://") {
+		return requestUrl, nil
+	}
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Get(requestUrl)
+	if err != nil {
+		return "", fmt.Errorf("fetch presentation request: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	location := resp.Header.Get("Location")
+	if resp.StatusCode != http.StatusFound && resp.StatusCode != http.StatusSeeOther || location == "" {
+		body, _ := io.ReadAll(resp.Body)
+		return "", fmt.Errorf("fetch presentation request: %s: %s", resp.Status, strings.TrimSpace(string(body)))
+	}
+	return location, nil
 }
 
 // sdHash returns the sd_hash a Key Binding JWT binds sdJwt with: the

@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	co "github.com/tdiesler/nessus-oid4vc-go/pkg/common"
-	"github.com/tdiesler/nessus-oid4vc-go/pkg/oid4vp"
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/protocol"
 )
 
@@ -18,8 +17,7 @@ import (
 // /authorize and /token (the Authorization Code, refresh_token, and
 // pre-authorized_code grants),
 // /userinfo, /revoke, the JWKS document /token's id_tokens verify
-// against, credential offer creation and resolution, and the OpenID4VP
-// verifier's routes (see oid4vp.RegisterHandlers). This file holds every HTTP-specific concern (routes,
+// against, and credential offer creation and resolution. This file holds every HTTP-specific concern (routes,
 // request/response encoding), kept separate from CredentialIssuer's own
 // protocol logic. Errors the protocol logic reports as a
 // protocol.ErrorResponse are rendered in the form each endpoint's spec
@@ -39,7 +37,6 @@ func NewMux(ci *CredentialIssuer) *http.ServeMux {
 	mux.HandleFunc("POST /revoke", handleRevoke(ci))
 	mux.HandleFunc("GET /userinfo", handleUserInfo(ci))
 	mux.HandleFunc("GET /jwks.json", handleJWKS(ci))
-	oid4vp.RegisterHandlers(mux, ci.verifier)
 	return mux
 }
 
@@ -133,13 +130,18 @@ func handleAuthorizeLogin(ci *CredentialIssuer) http.HandlerFunc {
 
 // handleCreateCredentialOffer serves offer creation in the shape of
 // Keycloak's create-credential-offer endpoint — an admin API, not part of
-// OID4VCI — authenticated with the caller's bearer token. Only the "uri"
-// response type is supported.
+// OID4VCI — authenticated with the caller's own Vault token in the
+// X-Vault-Token header when present, or otherwise their bearer token.
+// Only the "uri" response type is supported.
 func handleCreateCredentialOffer(ci *CredentialIssuer) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		accessToken, ok := bearerToken(w, r)
-		if !ok {
-			return
+		vaultToken := r.Header.Get(co.VaultTokenHeader)
+		var accessToken string
+		if vaultToken == "" {
+			var ok bool
+			if accessToken, ok = bearerToken(w, r); !ok {
+				return
+			}
 		}
 
 		offerRequest := protocol.ParseCreateCredentialOfferRequest(r.URL.Query())
@@ -148,8 +150,15 @@ func handleCreateCredentialOffer(ci *CredentialIssuer) http.HandlerFunc {
 			return
 		}
 
-		offer, err := ci.CreateCredentialOffer(accessToken, offerRequest.CredentialConfigurationId, offerRequest.TargetUser,
-			offerRequest.PreAuthorized, offerRequest.TxCode)
+		var offer *protocol.CredentialOfferURI
+		var err error
+		if vaultToken != "" {
+			offer, err = ci.CreateCredentialOfferWithVaultToken(vaultToken, offerRequest.CredentialConfigurationId, offerRequest.TargetUser,
+				offerRequest.PreAuthorized, offerRequest.TxCode)
+		} else {
+			offer, err = ci.CreateCredentialOffer(accessToken, offerRequest.CredentialConfigurationId, offerRequest.TargetUser,
+				offerRequest.PreAuthorized, offerRequest.TxCode)
+		}
 		if err != nil {
 			writeBearerError(w, err)
 			return

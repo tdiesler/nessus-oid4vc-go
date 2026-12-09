@@ -16,7 +16,6 @@ import (
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/jwtvc"
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/protocol"
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/sdjwt"
-	"github.com/tdiesler/nessus-oid4vc-go/pkg/vault"
 )
 
 // TestVerifyResponse checks presentation verification end to end, without
@@ -55,8 +54,9 @@ func TestVerifyResponseRejections(t *testing.T) {
 
 	// A tampered disclosure: the payload's _sd doesn't commit to it, so it
 	// isn't applied, and the requested claim counts as withheld
-	parts := strings.Split(f.sdCredential, "~")
-	tamperedDisclosure := strings.Join([]string{parts[0], encodeDisclosure(t, "firstName", "Mallory"), parts[2], ""}, "~")
+	issuerJwt, email := strings.Split(f.sdCredential, "~")[0], disclosureNamed(t, f.sdCredential, "email")
+	withheld := strings.Join([]string{issuerJwt, email, ""}, "~")
+	tamperedDisclosure := strings.Join([]string{issuerJwt, encodeDisclosure(t, "firstName", "Mallory"), email, ""}, "~")
 
 	untrusted := newTestIssuer(t, "https://untrusted.test")
 	untrustedCredential := untrusted.sdJwt(t, f.holderKey)
@@ -67,7 +67,7 @@ func TestVerifyResponseRejections(t *testing.T) {
 		wantError    string
 	}{
 		{name: "wrong type", presentation: map[string]string{"passport": f.sdPresentation(t, f.ticketCredential, f.holderKey, f.request.ClientId, f.request.Nonce, time.Now()), "passport_jwt": jwtOk}, wantError: `does not match credential query "passport"`},
-		{name: "withheld claim", presentation: map[string]string{"passport": f.sdPresentationOf(t, strings.Join([]string{parts[0], parts[2], ""}, "~"), f.holderKey, f.request.ClientId, f.request.Nonce), "passport_jwt": jwtOk}, wantError: `does not match credential query "passport"`},
+		{name: "withheld claim", presentation: map[string]string{"passport": f.sdPresentationOf(t, withheld, f.holderKey, f.request.ClientId, f.request.Nonce), "passport_jwt": jwtOk}, wantError: `does not match credential query "passport"`},
 		{name: "tampered disclosure", presentation: map[string]string{"passport": f.sdPresentationOf(t, tamperedDisclosure, f.holderKey, f.request.ClientId, f.request.Nonce), "passport_jwt": jwtOk}, wantError: `does not match credential query "passport"`},
 		{name: "no key binding", presentation: map[string]string{"passport": f.sdCredential, "passport_jwt": jwtOk}, wantError: "no key binding JWT"},
 		{name: "foreign holder key", presentation: map[string]string{"passport": f.sdPresentation(t, f.sdCredential, foreign, f.request.ClientId, f.request.Nonce, time.Now()), "passport_jwt": jwtOk}, wantError: "isn't signed with the credential's holder key"},
@@ -106,16 +106,15 @@ func newFixture(t *testing.T) *fixture {
 	require.NoError(t, err)
 	holderKey := jose.JSONWebKey{Key: holderPriv, Algorithm: string(jose.ES256)}
 
-	verifier, err := NewVerifier("https://verifier.test", noResolver{}, nil)
-	require.NoError(t, err)
-	verifier.WithTrustedIssuer(issuer.id, issuer.jwksUri)
-
 	query := protocol.NewDcqlQuery(
 		protocol.NewCredentialQuery("passport", protocol.FormatDcSdJwt).WithVctValues("NaturalPerson").
 			WithClaims(protocol.NewClaimsQuery("firstName")),
 		protocol.NewCredentialQuery("passport_jwt", protocol.FormatJwtVcJson).WithTypeValues([]string{"NaturalPerson"}).
 			WithClaims(protocol.NewClaimsQuery("credentialSubject", "familyName")),
 	)
+	verifier, err := NewVerifier("https://verifier.test/checkin/response", query)
+	require.NoError(t, err)
+	verifier.WithTrustedIssuer(issuer.id, issuer.jwksUri)
 	return &fixture{
 		verifier:         verifier,
 		issuer:           issuer.id,
@@ -123,7 +122,7 @@ func newFixture(t *testing.T) *fixture {
 		sdCredential:     issuer.sdJwt(t, holderKey),
 		jwtCredential:    issuer.jwtVc(t, holderKey),
 		ticketCredential: issuer.ticket(t, holderKey),
-		request:          protocol.NewPresentationRequest(verifier.ResponseUri(), "request-nonce", "request-state", query),
+		request:          protocol.NewPresentationRequest(verifier.ResponseUri, "request-nonce", "request-state", query),
 	}
 }
 
@@ -165,14 +164,6 @@ func (f *fixture) sdPresentationOf(t *testing.T, presented string, key jose.JSON
 func (f *fixture) vpPresentation(t *testing.T, vcJwt string, key jose.JSONWebKey, audience, nonce string) string {
 	t.Helper()
 	return signJWT(t, key, "JWT", protocol.NewVpJwtClaims(time.Now().Unix(), audience, nonce, vcJwt))
-}
-
-// noResolver resolves no sessions; verification needs none.
-type noResolver struct{}
-
-// ResolveSession always fails.
-func (noResolver) ResolveSession(string) (string, *vault.AccessToken, error) {
-	return "", nil, protocol.NewErrorResponse(protocol.ErrorInvalidToken, "no sessions")
 }
 
 // testIssuer is a credential issuer with a local signing key, its JWKS
@@ -239,6 +230,19 @@ func decodeSegment(t *testing.T, segment string) string {
 	raw, err := base64.RawURLEncoding.DecodeString(segment)
 	require.NoError(t, err)
 	return string(raw)
+}
+
+// disclosureNamed returns sdJwt's encoded disclosure of the claim name.
+func disclosureNamed(t *testing.T, sdJwt, name string) string {
+	t.Helper()
+	parts := strings.Split(sdJwt, "~")
+	for _, d := range parts[1 : len(parts)-1] {
+		if strings.Contains(decodeSegment(t, d), `"`+name+`"`) {
+			return d
+		}
+	}
+	t.Fatalf("no disclosure of %q", name)
+	return ""
 }
 
 // encodeDisclosure builds a base64url [salt, name, value] disclosure.

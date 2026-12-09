@@ -38,6 +38,7 @@ func NewRootCmd() *cobra.Command {
 		SilenceErrors: true,
 	}
 	cmd.AddCommand(
+		NewCheckinCmd(),
 		NewLoginCmd(),
 		NewLogoutCmd(),
 		NewIssuerCmd(),
@@ -47,7 +48,6 @@ func NewRootCmd() *cobra.Command {
 		NewShowCmd(),
 		NewSwitchCmd(),
 		NewVcCmd(),
-		NewVerifierCmd(),
 		NewVpCmd(),
 		NewReplCmd())
 	return cmd

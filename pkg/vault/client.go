@@ -57,7 +57,7 @@ func IssuerClient() (*api.Client, error) {
 	issuerLogin.mu.Lock()
 	defer issuerLogin.mu.Unlock()
 	if issuerLogin.token == nil || time.Until(issuerLogin.token.ExpiresAt) < time.Minute {
-		if issuerLogin.token, err = kubernetesLogin(cfg.VaultKubernetesRole); err != nil {
+		if issuerLogin.token, err = KubernetesLogin(cfg.VaultKubernetesRole); err != nil {
 			return nil, err
 		}
 	}
@@ -119,9 +119,9 @@ func DiscoverClientSecret(clientName string) (string, error) {
 	return clientSecret, nil
 }
 
-// kubernetesLogin logs in through Vault's Kubernetes auth method as role,
+// KubernetesLogin logs in through Vault's Kubernetes auth method as role,
 // with this pod's service account token.
-func kubernetesLogin(role string) (*AccessToken, error) {
+func KubernetesLogin(role string) (*AccessToken, error) {
 	jwt, err := os.ReadFile(serviceAccountTokenPath)
 	if err != nil {
 		return nil, fmt.Errorf("read service account token: %w", err)

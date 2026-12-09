@@ -15,20 +15,44 @@ func TestAppConfigLoading(t *testing.T) {
 	require.Equal(t, "oid4vc", cfg.OidcProvider)
 	require.Equal(t, "http://localhost:8400/callback", cfg.RedirectUri)
 	require.Equal(t, "http://127.0.0.1:9000", cfg.Oid4vciAddr)
-	require.Empty(t, cfg.TrustedIssuers)
+	require.Equal(t, map[string]string{"checkin": "postgres://localhost:30543/checkin?sslmode=disable"}, cfg.Databases)
+	require.Equal(t, NewCheckinConfig("http://localhost:30910", "", "http://localhost:30900",
+		"postgres://localhost:30543/checkin?sslmode=disable", "checkin-query.json", "max", ""), cfg.Checkin)
 
 	claims := []string{"id", "email", "firstName", "familyName"}
 	ticketClaims := []string{"ticketRef", "passengerName", "flightNumber", "route", "departureDateTime"}
 	ticketMapper := ClaimsMapperConfig{Type: ClaimsMapperKv, Path: "airline/{subject}/airline_ticket"}
+	boardingClaims := []string{"boardingRef", "passengerName", "flightNumber", "seat", "boardingGroup", "gate", "departureDateTime"}
+	boardingMapper := ClaimsMapperConfig{
+		Type:     ClaimsMapperDatabase,
+		Database: "checkin",
+		Role:     "checkin-desk",
+		Query: `SELECT boarding_ref AS "boardingRef", passenger_name AS "passengerName", flight_number AS "flightNumber",` +
+			` seat, boarding_group AS "boardingGroup", gate, departure_date_time AS "departureDateTime"` +
+			` FROM boarding_passes WHERE passenger = $1`,
+	}
 	require.Equal(t, []CredentialConfig{
 		{Id: "natural_person_sd", Format: "dc+sd-jwt", Vct: "NaturalPerson", Claims: claims, ClaimsMapper: ClaimsMapperConfig{Type: ClaimsMapperKv, Path: "subjects/{subject}/natural_person"}},
 		{Id: "natural_person_jwt", Format: "jwt_vc_json", Vct: "NaturalPerson", Claims: claims, ClaimsMapper: ClaimsMapperConfig{Type: ClaimsMapperKv, Path: "subjects/{subject}/natural_person"}},
 		{Id: "airline_ticket_sd", Format: "dc+sd-jwt", Vct: "AirlineTicket", Claims: ticketClaims, ClaimsMapper: ticketMapper},
 		{Id: "airline_ticket_jwt", Format: "jwt_vc_json", Vct: "AirlineTicket", Claims: ticketClaims, ClaimsMapper: ticketMapper},
+		{Id: "boarding_pass_sd", Format: "dc+sd-jwt", Vct: "BoardingPass", Claims: boardingClaims, ClaimsMapper: boardingMapper},
+		{Id: "boarding_pass_jwt", Format: "jwt_vc_json", Vct: "BoardingPass", Claims: boardingClaims, ClaimsMapper: boardingMapper},
 	}, cfg.CredentialConfigurations)
 	require.Equal(t, []ScopeConfig{
 		{Name: "natural_person", CredentialConfigurationIds: []string{"natural_person_sd", "natural_person_jwt"}},
 	}, cfg.Scopes)
+}
+
+// TestDatabasesEnvOverride confirms a database connection's own
+// environment variable overrides its configured URL, for the check-in
+// service's database too.
+func TestDatabasesEnvOverride(t *testing.T) {
+	t.Setenv("NESSUS_OID4VC_DATABASES_CHECKIN", "postgres://postgres:5432/checkin")
+	cfg, err := NewAppConfig()
+	require.NoError(t, err)
+	require.Equal(t, "postgres://postgres:5432/checkin", cfg.Databases["checkin"])
+	require.Equal(t, "postgres://postgres:5432/checkin", cfg.Checkin.DbUrl)
 }
 
 func TestValidateCredentialConfigurations(t *testing.T) {
@@ -80,14 +104,19 @@ func TestValidateCredentialConfigurations(t *testing.T) {
 		},
 		{
 			name: "database claims mapper",
-			cfg: AppConfig{CredentialConfigurations: []CredentialConfig{
-				{Id: "x", Format: "dc+sd-jwt", Vct: "X", ClaimsMapper: ClaimsMapperConfig{Type: ClaimsMapperDatabase, Url: "postgres://db/x", Role: "r", Query: "SELECT 1"}},
+			cfg: AppConfig{Databases: map[string]string{"db": "postgres://db/x"}, CredentialConfigurations: []CredentialConfig{
+				{Id: "x", Format: "dc+sd-jwt", Vct: "X", ClaimsMapper: ClaimsMapperConfig{Type: ClaimsMapperDatabase, Database: "db", Role: "r", Query: "SELECT 1"}},
 			}},
 		},
 		{
 			name:      "database claims mapper without query",
-			cfg:       AppConfig{CredentialConfigurations: []CredentialConfig{{Id: "x", Format: "dc+sd-jwt", Vct: "X", ClaimsMapper: ClaimsMapperConfig{Type: ClaimsMapperDatabase, Url: "postgres://db/x", Role: "r"}}}},
-			wantError: `claims mapper "database" requires a url, role, and query`,
+			cfg:       AppConfig{Databases: map[string]string{"db": "postgres://db/x"}, CredentialConfigurations: []CredentialConfig{{Id: "x", Format: "dc+sd-jwt", Vct: "X", ClaimsMapper: ClaimsMapperConfig{Type: ClaimsMapperDatabase, Database: "db", Role: "r"}}}},
+			wantError: `claims mapper "database" requires a database, role, and query`,
+		},
+		{
+			name:      "database claims mapper with undeclared database",
+			cfg:       AppConfig{CredentialConfigurations: []CredentialConfig{{Id: "x", Format: "dc+sd-jwt", Vct: "X", ClaimsMapper: ClaimsMapperConfig{Type: ClaimsMapperDatabase, Database: "db", Role: "r", Query: "SELECT 1"}}}},
+			wantError: `claims mapper "database" names undeclared database "db"`,
 		},
 		{
 			name: "duplicate scope name",

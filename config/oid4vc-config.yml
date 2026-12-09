@@ -7,6 +7,21 @@ Vault:
 Oid4vci:
   Addr: http://127.0.0.1:9000
 
+# Database connections, by name, as reached from the desktop; deployments
+# override them with cluster-internal addresses (helm/templates/).
+Databases:
+  checkin: postgres://localhost:30543/checkin?sslmode=disable
+
+# The check-in service, as reached from the desktop; its deployment
+# overrides the cluster-internal addresses and logs in to Vault through
+# Kubernetes auth instead of as VaultUser (helm/templates/checkin.yml).
+Checkin:
+  Addr: http://localhost:30910
+  IssuerUrl: http://localhost:30900
+  Database: checkin
+  DcqlQuery: checkin-query.json
+  VaultUser: max
+
 CredentialConfigurations:
   - Id: natural_person_sd
     Format: dc+sd-jwt
@@ -36,6 +51,23 @@ CredentialConfigurations:
     ClaimsMapper:
       Type: kv
       Path: airline/{subject}/airline_ticket
+  - Id: boarding_pass_sd
+    Format: dc+sd-jwt
+    Vct: BoardingPass
+    Claims: [boardingRef, passengerName, flightNumber, seat, boardingGroup, gate, departureDateTime]
+    ClaimsMapper: &boardingPassMapper
+      Type: database
+      Database: checkin
+      Role: checkin-desk
+      Query: >-
+        SELECT boarding_ref AS "boardingRef", passenger_name AS "passengerName", flight_number AS "flightNumber",
+        seat, boarding_group AS "boardingGroup", gate, departure_date_time AS "departureDateTime"
+        FROM boarding_passes WHERE passenger = $1
+  - Id: boarding_pass_jwt
+    Format: jwt_vc_json
+    Vct: BoardingPass
+    Claims: [boardingRef, passengerName, flightNumber, seat, boardingGroup, gate, departureDateTime]
+    ClaimsMapper: *boardingPassMapper
 
 # A credential configuration no scope grants issues only through a
 # credential offer.

@@ -31,6 +31,10 @@ PASSWORD="password"
 # defines it, unless VAULT_ADDR is set.
 export VAULT_ADDR="${VAULT_ADDR:-$(yq -e '.Vault.Addr' "${PROJECT_DIR}/config/oid4vc-config.yml")}"
 
+# The deployed check-in service's request endpoint, where wallets present
+# their ticket and passport.
+CHECKIN_URL="$(yq -e '.deployments.checkin.publicUrl' "${PROJECT_DIR}/helm/values-services.yaml")/checkin"
+
 VC_FMT="jwt"
 next="1"
 
@@ -69,6 +73,25 @@ do_booking() {
   echo
   echo "  Step 5/5: ${HOLDER} logs in to redeem the offer for her Airline Ticket"
   _run_editable "${OID4VC}" vc redeem --from-offer
+}
+
+do_checkin() {
+  echo
+  echo "  Step 1/3: ${HOLDER} presents her ticket and passport at the check-in desk"
+  _run_editable "${OID4VC}" vp present \
+    --user="${HOLDER}" \
+    "${CHECKIN_URL}" || return 1
+
+  echo
+  echo "  Step 2/3: ${HOLDER}'s wallet fetches the boarding pass offer check-in answered with"
+  _run_editable "${OID4VC}" offer get || return 1
+
+  echo
+  echo "  Step 3/3: ${HOLDER} redeems the pre-authorized offer for her Boarding Pass"
+  _run_editable "${OID4VC}" vc redeem --from-offer || return 1
+
+  echo
+  echo "  The boarding pass record: checkin.boarding_passes (e.g. in TablePlus)"
 }
 
 do_passport() {
@@ -118,7 +141,8 @@ main() {
     echo "  c - Show verifiable credentials"
     echo "  f - Switch VC format (jwt/sd)"
     echo "  1 - Get a passport credential"
-    echo "  2 - Book a flight and get a ticket"
+    echo "  2 - Book an airline ticket"
+    echo "  3 - Get a boarding pass"
     echo "  q - Quit"
     echo
     read -r "choice?  Choose an option [${next}]: "
@@ -129,7 +153,8 @@ main() {
       o) do_show_offers || true ;;
       f) if [[ "${VC_FMT}" == "jwt" ]]; then VC_FMT="sd"; else VC_FMT="jwt"; fi ;;
       1) do_passport && next="2" || true ;;
-      2) do_booking && next="q" || true ;;
+      2) do_booking && next="3" || true ;;
+      3) do_checkin && next="q" || true ;;
       q) echo; echo "  Bye."; break ;;
       *) echo "  Invalid option." ;;
     esac

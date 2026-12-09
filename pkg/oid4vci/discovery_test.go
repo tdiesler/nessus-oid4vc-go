@@ -63,6 +63,11 @@ func TestCredentialIssuerMetadata(t *testing.T) {
 	expectedTicketJwt := expectedConfiguration("jwt_vc_json", "", claimMetadata(ticketClaims, []string{"credentialSubject"})).
 		WithCredentialDefinition(protocol.NewCredentialDefinition("VerifiableCredential", "AirlineTicket"))
 	require.Equal(t, *expectedTicketJwt, metadata.CredentialConfigurationsSupported["airline_ticket_jwt"])
+
+	boardingClaims := []string{"boardingRef", "passengerName", "flightNumber", "seat", "boardingGroup", "gate", "departureDateTime"}
+	expectedBoardingSd := expectedConfiguration("dc+sd-jwt", "", claimMetadata(boardingClaims, nil)).
+		WithVct("BoardingPass")
+	require.Equal(t, *expectedBoardingSd, metadata.CredentialConfigurationsSupported["boarding_pass_sd"])
 }
 
 // TestCredentialIssuerMetadataFromConfig builds the credential issuer

@@ -1,30 +1,33 @@
 package cmd
 
 import (
-	"os"
-	"path/filepath"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	co "github.com/tdiesler/nessus-oid4vc-go/pkg/common"
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/holder"
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/oid4vci"
+	"github.com/tdiesler/nessus-oid4vc-go/pkg/oid4vp"
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/protocol"
+	"github.com/tdiesler/nessus-oid4vc-go/pkg/vault"
 )
 
-// TestVpPresent drives an OpenID4VP presentation through the CLI against
-// the verifier served alongside the vault issuer: alice obtains her
-// natural_person credentials in both formats; max, permitted to create
-// check-in requests, creates one for a DCQL query asking for both; alice
-// answers it with vp present; max's result is verified, carrying the
-// requested claims and alice as their subject. The request can't be
-// answered twice, alice may neither create a check-in request nor read
-// max's result.
+// TestVpPresent drives a wallet-initiated OpenID4VP presentation through
+// the CLI against a verifier service trusting the vault issuer: alice
+// obtains her natural_person credentials in both formats and presents them
+// to the service's request endpoint with vp present; the service receives
+// verified credentials with only the requested claims and alice as their
+// subject, and answers with a pre-authorized credential offer it creates
+// through the issuer's native API with max's Vault token, which lands in
+// alice's wallet and redeems.
 func TestVpPresent(t *testing.T) {
 	iss := holder.IssuerVault
 
 	snapshot := oid4vci.TakeWalletSnapshot(t, iss)
 	defer func() { _ = snapshot.Restore() }()
+	clearOffers(t, iss)
 
 	// Alice obtains her credentials
 	key := NewKeyCreateOpts()
@@ -45,70 +48,79 @@ func TestVpPresent(t *testing.T) {
 		require.NoError(t, get.Run())
 	}
 
-	// Max creates a check-in request for the desk's DCQL query
-	login = NewLoginOpts()
-	login.Issuer = iss
-	login.User = co.UserMax
-	login.Password = co.UserPassword
-	require.NoError(t, login.Run())
-	queryFile := filepath.Join(t.TempDir(), "checkin-query.json")
-	require.NoError(t, os.WriteFile(queryFile, []byte(`{
-	  "credentials": [
-	    {"id": "passport", "format": "dc+sd-jwt", "meta": {"vct_values": ["NaturalPerson"]},
-	     "claims": [{"path": ["firstName"]}, {"path": ["familyName"]}]},
-	    {"id": "passport_jwt", "format": "jwt_vc_json", "meta": {"type_values": [["NaturalPerson"]]},
-	     "claims": [{"path": ["credentialSubject", "email"]}]}
-	  ]
-	}`), 0o600))
-	request := NewVerifierRequestOpts()
-	request.Issuer = iss
-	request.Label = "checkin"
-	request.DcqlQueryFile = queryFile
-	require.NoError(t, request.Run())
+	// A verifier service asking for both, answering with an offer
+	verified := startTestVerifier(t)
 
-	query, err := protocol.ParseDcqlQuery(mustRead(t, queryFile))
-	require.NoError(t, err)
-	maxWallet, err := holder.NewWallet(iss, co.UserMax)
-	require.NoError(t, err)
-	created, err := maxWallet.CreatePresentationRequest("checkin", query)
-	require.NoError(t, err)
-
-	// Alice presents
+	// Alice presents, receiving the offer
 	present := NewVpPresentOpts()
 	present.Issuer = iss
 	present.User = co.UserAlice
-	present.RequestUri = created.RequestUri
+	present.RequestUri = verified.requestUrl
 	require.NoError(t, present.Run())
 
-	// Max's result is verified
-	result, err := maxWallet.PresentationResult(created.RequestId)
-	require.NoError(t, err)
-	require.Equal(t, protocol.VerificationStatusVerified, result.Status, result.Error)
-	require.Equal(t, co.UserAlice, result.Credentials["passport"].Subject)
-	require.Equal(t, "Alice", result.Credentials["passport"].Claims["firstName"])
-	require.Equal(t, "Wonderland", result.Credentials["passport"].Claims["familyName"])
-	require.NotContains(t, result.Credentials["passport"].Claims, "email", "only the requested claims are disclosed")
-	subject := result.Credentials["passport_jwt"].Claims["credentialSubject"].(map[string]any)
+	credentials := <-verified.credentials
+	require.Equal(t, co.UserAlice, credentials["passport"].Subject)
+	require.Equal(t, "Alice", credentials["passport"].Claims["firstName"])
+	require.NotContains(t, credentials["passport"].Claims, "email", "only the requested claims are disclosed")
+	subject := credentials["passport_jwt"].Claims["credentialSubject"].(map[string]any)
 	require.Equal(t, "alice@email.com", subject["email"])
 
-	// The request can't be answered twice
-	require.ErrorContains(t, present.Run(), "already answered")
-
-	// Alice may neither create a check-in request nor read max's result
-	aliceWallet, err := holder.NewWallet(iss, co.UserAlice)
-	require.NoError(t, err)
-	_, err = aliceWallet.CreatePresentationRequest("checkin", query)
-	require.ErrorContains(t, err, protocol.ErrorInsufficientScope)
-	_, err = aliceWallet.PresentationResult(created.RequestId)
-	require.ErrorContains(t, err, "unknown or expired presentation request")
+	// The offer redeems
+	conn := aliceConnection(t, iss)
+	require.Len(t, conn.CredentialOfferURIs, 1)
+	fetch := NewOfferGetOpts()
+	fetch.Issuer = iss
+	require.NoError(t, fetch.Run())
+	redeem := NewVcRedeemOpts()
+	redeem.Issuer = iss
+	redeem.FromOffer = true
+	require.NoError(t, redeem.Run())
+	require.NotEmpty(t, aliceConnection(t, iss).Credentials["natural_person_jwt_0000"])
 }
 
 // Private ---------------------------------------------------------------------------------------------------------------
 
-// mustRead returns path's content.
-func mustRead(t *testing.T, path string) []byte {
+// testVerifier is a verifier service started for a test: the request
+// endpoint wallets present to, and the verified credentials it received.
+type testVerifier struct {
+	requestUrl  string
+	credentials chan map[string]*oid4vp.VerifiedCredential
+}
+
+// startTestVerifier starts a verifier service trusting the test issuer,
+// requesting alice's natural_person names (dc+sd-jwt) and email
+// (jwt_vc_json), and answering a verified presentation with a
+// pre-authorized natural_person_jwt offer for its subject, created through
+// the issuer's native API with max's Vault token.
+func startTestVerifier(t *testing.T) *testVerifier {
 	t.Helper()
-	data, err := os.ReadFile(path)
+	mux := http.NewServeMux()
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+
+	query := protocol.NewDcqlQuery(
+		protocol.NewCredentialQuery("passport", protocol.FormatDcSdJwt).WithVctValues("NaturalPerson").
+			WithClaims(protocol.NewClaimsQuery("firstName"), protocol.NewClaimsQuery("familyName")),
+		protocol.NewCredentialQuery("passport_jwt", protocol.FormatJwtVcJson).WithTypeValues([]string{"NaturalPerson"}).
+			WithClaims(protocol.NewClaimsQuery("credentialSubject", "email")),
+	)
+	verifier, err := oid4vp.NewVerifier(server.URL+"/checkin/response", query)
 	require.NoError(t, err)
-	return data
+	verifier.WithTrustedIssuer(testIssuer.Issuer, testIssuer.BaseURL+"/jwks.json")
+
+	maxVaultToken, err := vault.UserpassLogin(co.UserMax, co.UserPassword)
+	require.NoError(t, err)
+	tv := &testVerifier{requestUrl: server.URL + "/checkin", credentials: make(chan map[string]*oid4vp.VerifiedCredential, 1)}
+	require.NoError(t, oid4vp.RegisterHandlers(mux, "/checkin", verifier, func(credentials map[string]*oid4vp.VerifiedCredential) (string, error) {
+		tv.credentials <- credentials
+		req := co.NewHttpGetRequest(testIssuer.BaseURL + "/protocol/oid4vc/create-credential-offer")
+		req.Params = protocol.NewCreateCredentialOfferRequest("natural_person_jwt", credentials["passport"].Subject).WithPreAuthorized(true).ToValues()
+		req.WithVaultToken(maxVaultToken.Token)
+		offer, err := req.Fetch[protocol.CredentialOfferURI](http.DefaultClient)
+		if err != nil {
+			return "", err
+		}
+		return offer.OfferLink(), nil
+	}))
+	return tv
 }

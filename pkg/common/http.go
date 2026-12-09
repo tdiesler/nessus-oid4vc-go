@@ -10,15 +10,21 @@ import (
 	"strings"
 )
 
+// VaultTokenHeader is the header a Vault token is sent in, as Vault's own
+// API expects it.
+const VaultTokenHeader = "X-Vault-Token"
+
 // AbstractHttpRequest =================================================================================================
 
 // abstractHttpRequest is the state shared by every outbound HTTP request in this
-// package: where to send it, and (optionally) an Authorization header.
+// package: where to send it, and (optionally) an Authorization header and
+// a Vault token header.
 // Meant to be embedded by a concrete request type (HttpGetRequest,
 // HttpPostRequest, ...) that adds its own verb-specific behavior.
 type abstractHttpRequest struct {
 	Endpoint      string
 	Authorization string
+	VaultToken    string
 }
 
 // WithBasicAuth sets the Authorization header to HTTP Basic auth with
@@ -31,6 +37,11 @@ func (r *abstractHttpRequest) WithBasicAuth(username, password string) {
 // WithBearerAuth sets the Authorization header to a Bearer token.
 func (r *abstractHttpRequest) WithBearerAuth(token string) {
 	r.Authorization = "Bearer " + token
+}
+
+// WithVaultToken sets the X-Vault-Token header to token.
+func (r *abstractHttpRequest) WithVaultToken(token string) {
+	r.VaultToken = token
 }
 
 // HttpGetRequest ======================================================================================================
@@ -95,6 +106,9 @@ func (r *HttpGetRequest) FetchBytes(httpClient *http.Client) ([]byte, error) {
 	if r.Authorization != "" {
 		req.Header.Set("Authorization", r.Authorization)
 	}
+	if r.VaultToken != "" {
+		req.Header.Set(VaultTokenHeader, r.VaultToken)
+	}
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
@@ -148,6 +162,9 @@ func (r *HttpPostRequest) PostBytes(httpClient *http.Client, form url.Values) ([
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	if r.Authorization != "" {
 		req.Header.Set("Authorization", r.Authorization)
+	}
+	if r.VaultToken != "" {
+		req.Header.Set(VaultTokenHeader, r.VaultToken)
 	}
 
 	resp, err := httpClient.Do(req)

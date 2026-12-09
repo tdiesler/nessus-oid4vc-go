@@ -4,53 +4,54 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"strings"
+	"net/url"
 
 	co "github.com/tdiesler/nessus-oid4vc-go/pkg/common"
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/protocol"
 )
 
+// VerifiedFunc is what the service embedding a Verifier does with a
+// verified response's credentials, by credential query id: it returns the
+// redirect_uri the wallet is sent to next, or "" for none.
+type VerifiedFunc func(credentials map[string]*VerifiedCredential) (string, error)
+
 // Functions -----------------------------------------------------------------------------------------------------------
 
-// RegisterHandlers adds v's routes to mux: presentation request creation
-// and result retrieval for authenticated requesting parties, and the
-// direct_post response endpoint wallets answer requests at. Errors v
-// reports as a protocol.ErrorResponse are rendered as a JSON error
+// RegisterHandlers adds v's routes to mux: GET requestPath creates a fresh
+// presentation request and redirects the wallet to it — the openid4vp://
+// Authorization Request — and POST at v's response URI's path verifies the
+// wallet's direct_post response, hands the verified credentials to
+// onVerified, and answers with the redirect_uri it returns. Errors
+// reported as a protocol.ErrorResponse are rendered as a JSON error
 // response; any other error is an internal one, logged and reported as a
 // 500 server_error without its details.
-func RegisterHandlers(mux *http.ServeMux, v *Verifier) {
-	mux.HandleFunc("POST /oid4vp/requests", handleCreateRequest(v))
-	mux.HandleFunc("GET /oid4vp/requests/{id}", handleResult(v))
-	mux.HandleFunc("POST /oid4vp/response", handleResponse(v))
+func RegisterHandlers(mux *http.ServeMux, requestPath string, v *Verifier, onVerified VerifiedFunc) error {
+	responseUri, err := url.Parse(v.ResponseUri)
+	if err != nil {
+		return err
+	}
+	mux.HandleFunc("GET "+requestPath, handleRequest(v))
+	mux.HandleFunc("POST "+responseUri.Path, handleResponse(v, onVerified))
+	return nil
 }
 
-func handleCreateRequest(v *Verifier) http.HandlerFunc {
+func handleRequest(v *Verifier) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		accessToken, ok := bearerToken(w, r)
-		if !ok {
-			return
-		}
-		var body protocol.CreatePresentationRequest
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.DcqlQuery == nil {
-			writeError(w, protocol.NewErrorResponse(protocol.ErrorInvalidRequest, "a label and dcql_query are required"))
-			return
-		}
-
-		request, err := v.CreateRequest(accessToken, body.Label, body.DcqlQuery)
+		request, err := v.CreateRequest()
 		if err != nil {
 			writeError(w, err)
 			return
 		}
-		requestUri, err := request.Request.ToRequestUrl()
+		requestUrl, err := request.Request.ToRequestUrl()
 		if err != nil {
 			writeError(w, err)
 			return
 		}
-		writeJSON(w, http.StatusCreated, protocol.NewPresentationRequestCreated(request.Id, requestUri))
+		http.Redirect(w, r, requestUrl, http.StatusFound)
 	}
 }
 
-func handleResponse(v *Verifier) http.HandlerFunc {
+func handleResponse(v *Verifier, onVerified VerifiedFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if err := r.ParseForm(); err != nil {
 			writeError(w, protocol.NewErrorResponse(protocol.ErrorInvalidRequest, "%v", err))
@@ -61,40 +62,19 @@ func handleResponse(v *Verifier) http.HandlerFunc {
 			writeError(w, protocol.NewErrorResponse(protocol.ErrorInvalidRequest, "%v", err))
 			return
 		}
-		if err := v.HandleResponse(response); err != nil {
-			writeError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{})
-	}
-}
 
-func handleResult(v *Verifier) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		accessToken, ok := bearerToken(w, r)
-		if !ok {
-			return
-		}
-		result, err := v.Result(accessToken, r.PathValue("id"))
+		credentials, err := v.HandleResponse(response)
 		if err != nil {
 			writeError(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, result)
+		redirectUri, err := onVerified(credentials)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, protocol.NewDirectPostResponse(redirectUri))
 	}
-}
-
-// bearerToken extracts r's Bearer access token (RFC 6750 §2.1), or
-// responds 401 and reports false when it has none.
-func bearerToken(w http.ResponseWriter, r *http.Request) (string, bool) {
-	const prefix = "Bearer "
-	auth := r.Header.Get("Authorization")
-	if !strings.HasPrefix(auth, prefix) {
-		w.Header().Set("WWW-Authenticate", "Bearer")
-		w.WriteHeader(http.StatusUnauthorized)
-		return "", false
-	}
-	return strings.TrimPrefix(auth, prefix), true
 }
 
 // writeError renders err as a JSON error response: a
@@ -109,9 +89,7 @@ func writeError(w http.ResponseWriter, err error) {
 
 	status := http.StatusBadRequest
 	switch errResp.Code {
-	case protocol.ErrorInvalidToken:
-		status = http.StatusUnauthorized
-	case protocol.ErrorInsufficientScope:
+	case protocol.ErrorAccessDenied:
 		status = http.StatusForbidden
 	case protocol.ErrorServerError:
 		status = http.StatusInternalServerError

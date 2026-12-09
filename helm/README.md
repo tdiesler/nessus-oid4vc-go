@@ -1,8 +1,20 @@
 # Helm Deployment
 
-`values-services.yaml` deploys this project's services — Postgres, Keycloak,
-Vault, and the vault issuer — into a local
-[Rancher Desktop](https://rancherdesktop.io/) (K3s) cluster.
+This chart deploys the project into a local
+[Rancher Desktop](https://rancherdesktop.io/) (K3s) cluster as two releases:
+
+- `nessus-infra` (`values-infra.yaml`): Postgres, Keycloak, and Vault
+- `nessus-services` (`values-services.yaml`): the vault issuer and the
+  airport demo's check-in service
+
+Deploy them in this order — the services need an initialized Vault, and
+`scripts/vault-setup` needs the deployed services:
+
+1. [Prerequisites](#prerequisites) — secrets, once
+2. [Infra](#deploy-infra) — `make infra`
+3. [Vault initialization](#vault-initialization) — once per new Vault volume
+4. [Services](#deploy-services) — `make upgrade`
+5. [Setup](#setup) — `scripts/vault-setup && scripts/keycloak-setup`
 
 ## Prerequisites
 
@@ -30,38 +42,17 @@ scripts/create-signing-keystore
 
 `vault-secret` is created after Vault's one-time initialization, see below.
 
-## Deploy
-
-Build the vault issuer's image, then deploy:
+## Deploy infra
 
 ```bash
-make images && make upgrade
+make infra
 ```
 
 which runs:
 
 ```bash
-helm upgrade --kube-context=rancher-desktop --install nessus-services ./helm -f ./helm/values-services.yaml
+helm upgrade --kube-context=rancher-desktop --install nessus-infra ./helm -f ./helm/values-infra.yaml
 ```
-
-## Services
-
-| Service    | In-cluster      | NodePort          |
-|------------|-----------------|-------------------|
-| PostgreSQL | `postgres:5432` | `localhost:30543` |
-| Keycloak   | `keycloak:8080` | `localhost:30800` |
-| Vault      | `vault:8200`    | `localhost:30820` |
-| Issuer     | `oid4vc-issuer:9000` | `localhost:30900` |
-
-Keycloak UI: http://localhost:30800
-Vault UI/API: http://localhost:30820
-Issuer metadata: http://localhost:30900/.well-known/openid-credential-issuer
-
-The issuer's public URL — its identifier in issued credentials, and the
-base of its endpoints, including the verifier's — is `issuer.publicUrl` in
-`values-services.yaml`. It logs in to Vault with its own service account
-through Vault's Kubernetes auth method, which `scripts/vault-setup`
-configures; it only becomes ready once Vault is initialized and set up.
 
 ## Vault initialization
 
@@ -92,6 +83,46 @@ export VAULT_ADDR=http://localhost:30820
 vault login "$(kubectl --context=rancher-desktop get secret vault-secret -o jsonpath='{.data.ROOT_TOKEN}' | base64 -d)"
 ```
 
+## Deploy services
+
+```bash
+make upgrade
+```
+
+builds the image (`make images`) and runs:
+
+```bash
+helm upgrade --kube-context=rancher-desktop --install nessus-services ./helm -f ./helm/values-services.yaml
+```
+
+Until `scripts/vault-setup` has run, the issuer can't start — it needs its
+Transit key and Kubernetes auth role — and the check-in service waits on
+the issuer, so both restart until then; `scripts/vault-setup` restarts the
+issuer itself once Vault is set up.
+
+## Services
+
+| Service    | In-cluster      | NodePort          |
+|------------|-----------------|-------------------|
+| PostgreSQL | `postgres:5432` | `localhost:30543` |
+| Keycloak   | `keycloak:8080` | `localhost:30800` |
+| Vault      | `vault:8200`    | `localhost:30820` |
+| Issuer     | `oid4vc-issuer:9000` | `localhost:30900` |
+| Check-in   | `oid4vc-checkin:9010` | `localhost:30910` |
+
+Keycloak UI: http://localhost:30800
+Vault UI/API: http://localhost:30820
+Issuer metadata: http://localhost:30900/.well-known/openid-credential-issuer
+Check-in (wallets present here): http://localhost:30910/checkin
+
+The issuer's public URL — its identifier in issued credentials, and the
+base of its endpoints, including the verifier's — is `issuer.publicUrl` in
+`values-services.yaml`. It logs in to Vault with its own service account
+through Vault's Kubernetes auth method, which `scripts/vault-setup`
+configures; it only becomes ready once Vault is initialized and set up.
+The check-in service likewise logs in as itself, its service account
+belonging to the `checkin-desk` entity, a member of `checkin-staff`.
+
 ## Setup
 
 ```bash
@@ -99,7 +130,8 @@ scripts/vault-setup && scripts/keycloak-setup
 ```
 
 `scripts/vault-setup` configures everything this project needs on top of
-the initialized Vault, reading the root token from `vault-secret`. It's
+the initialized Vault, reading the root token from `vault-secret`, then
+restarts the deployed issuer and sets up the holder's wallet against it. It's
 **fully idempotent**: it disables and re-enables everything it owns before
 recreating it, so re-running it always produces the same starting state.
 `scripts/keycloak-setup` does the same for the Keycloak realm.
@@ -108,6 +140,7 @@ recreating it, so re-running it always produces the same starting state.
 
 ```bash
 helm --kube-context=rancher-desktop uninstall nessus-services
+helm --kube-context=rancher-desktop uninstall nessus-infra
 ```
 
 The Postgres and Vault PVCs are retained (`helm.sh/resource-policy: keep`).

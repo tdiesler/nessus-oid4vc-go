@@ -108,6 +108,20 @@ func (resp *PresentationResponse) ToValues() (url.Values, error) {
 	return values, nil
 }
 
+// DirectPostResponse ==================================================================================================
+
+// DirectPostResponse is the Verifier's JSON response to a successful
+// direct_post (OpenID4VP 1.0 §8.2): optionally, the RedirectUri the Wallet
+// sends the user agent to next.
+type DirectPostResponse struct {
+	RedirectUri string `json:"redirect_uri,omitempty"`
+}
+
+// NewDirectPostResponse constructs a DirectPostResponse.
+func NewDirectPostResponse(redirectUri string) *DirectPostResponse {
+	return &DirectPostResponse{RedirectUri: redirectUri}
+}
+
 // KeyBindingClaims ====================================================================================================
 
 // KeyBindingClaims are an SD-JWT Key Binding JWT's claims (IETF SD-JWT):

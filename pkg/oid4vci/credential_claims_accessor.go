@@ -148,11 +148,15 @@ func (a KvCredentialClaimsAccessor) subjectPath(subject string) string {
 // Functions -----------------------------------------------------------------------------------------------------------
 
 // newCredentialClaimsAccessor returns the CredentialClaimsAccessor config
-// describes.
-func newCredentialClaimsAccessor(config co.ClaimsMapperConfig) (CredentialClaimsAccessor, error) {
+// describes, a database mapper's database resolved among databases.
+func newCredentialClaimsAccessor(config co.ClaimsMapperConfig, databases map[string]string) (CredentialClaimsAccessor, error) {
 	switch config.Type {
 	case co.ClaimsMapperDatabase:
-		return NewDatabaseCredentialClaimsAccessor(config.Url, config.Role, config.Query), nil
+		url, ok := databases[config.Database]
+		if !ok {
+			return nil, fmt.Errorf("undeclared database %q", config.Database)
+		}
+		return NewDatabaseCredentialClaimsAccessor(url, config.Role, config.Query), nil
 	case co.ClaimsMapperKv:
 		return NewKvCredentialClaimsAccessor(config.Path), nil
 	case co.ClaimsMapperEntity:

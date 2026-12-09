@@ -432,22 +432,34 @@ path "sys/leases/revoke/database/creds/checkin-desk/*" {
 }
 EOF
 
-# Check-in staff also verify passengers' presentations: the verifier asks
-# Vault, with the caller's own token, for its capabilities on
-# oid4vp/requests/<label> and requires "create".
-#
-echo "Writing policy 'checkin-verify' ..."
-vault policy write checkin-verify - >/dev/null <<'EOF'
-path "oid4vp/requests/checkin" {
-  capabilities = ["create"]
-}
-EOF
-
 echo "Creating identity group 'checkin-staff' ..."
-vault write identity/group name=checkin-staff policies="checkin-desk-creds,checkin-verify,credential-offer-create" >/dev/null
+vault write identity/group name=checkin-staff policies="checkin-desk-creds,credential-offer-create" >/dev/null
 
 echo "Adding 'max' to identity group 'checkin-staff' ..."
 add_group_member checkin-staff "$(vault read -field=id identity/entity/name/max)"
+
+# The check-in service acts in Vault as itself: its pod logs in through the
+# kubernetes auth method with its service account, whose alias — named
+# after the service account — belongs to the check-in desk's own entity, a
+# member of check-in staff like any desk employee.
+#
+echo "Writing kubernetes auth role 'checkin' ..."
+vault write auth/kubernetes/role/checkin \
+  bound_service_account_names=oid4vc-checkin \
+  bound_service_account_namespaces="${ISSUER_NAMESPACE}" \
+  alias_name_source=serviceaccount_name \
+  token_ttl=1h \
+  token_max_ttl=4h >/dev/null
+
+echo "Creating identity entity 'checkin-desk' ..."
+CHECKIN_ENTITY_ID="$(vault write -field=id -f identity/entity name=checkin-desk)"
+vault write -f identity/entity-alias \
+  name="${ISSUER_NAMESPACE}/oid4vc-checkin" \
+  canonical_id="${CHECKIN_ENTITY_ID}" \
+  mount_accessor="$(vault auth list -format=json | jq -r '."kubernetes/".accessor')" >/dev/null
+
+echo "Adding 'checkin-desk' to identity group 'checkin-staff' ..."
+add_group_member checkin-staff "${CHECKIN_ENTITY_ID}"
 
 # Holder wallet --------------------------------------------------------------------------------------------------------
 

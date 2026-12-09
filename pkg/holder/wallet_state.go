@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -263,16 +264,27 @@ func (c *Connection) RemoveCredentialOffer(offer *protocol.CredentialOffer) {
 
 // ReplaceCredentialOfferURI removes offerURI from c's
 // CredentialOfferURIs and appends offer, fetched from it, to c's
-// CredentialOffers.
+// CredentialOffers — replacing any held offer from the same issuer for the
+// same credential configurations with the same kind of grant, which offer
+// supersedes.
 func (c *Connection) ReplaceCredentialOfferURI(offerURI *protocol.CredentialOfferURI, offer *protocol.CredentialOffer) {
-	kept := make([]*protocol.CredentialOfferURI, 0, len(c.CredentialOfferURIs))
+	keptURIs := make([]*protocol.CredentialOfferURI, 0, len(c.CredentialOfferURIs))
 	for _, held := range c.CredentialOfferURIs {
 		if held != offerURI {
-			kept = append(kept, held)
+			keptURIs = append(keptURIs, held)
 		}
 	}
-	c.CredentialOfferURIs = kept
-	c.CredentialOffers = append(c.CredentialOffers, offer)
+	c.CredentialOfferURIs = keptURIs
+
+	// Drop the offers offer supersedes
+	keptOffers := make([]*protocol.CredentialOffer, 0, len(c.CredentialOffers)+1)
+	for _, held := range c.CredentialOffers {
+		if held.CredentialIssuer != offer.CredentialIssuer || !slices.Equal(held.CredentialConfigurationIds, offer.CredentialConfigurationIds) ||
+			preAuthorized(held) != preAuthorized(offer) {
+			keptOffers = append(keptOffers, held)
+		}
+	}
+	c.CredentialOffers = append(keptOffers, offer)
 }
 
 // SetCredential stores credential under key, initializing Credentials if c
@@ -412,4 +424,9 @@ func removeKeyByID(keys []jose.JSONWebKey, kid string) []jose.JSONWebKey {
 		}
 	}
 	return kept
+}
+
+// preAuthorized reports whether offer carries a pre-authorized_code grant.
+func preAuthorized(offer *protocol.CredentialOffer) bool {
+	return offer.Grants.PreAuthorizedCode != nil
 }

@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"fmt"
 	"net/url"
 	"strconv"
 	"strings"
@@ -237,4 +238,23 @@ func ParseCreateCredentialOfferRequest(values url.Values) *CreateCredentialOffer
 		WithPreAuthorized(values.Get("pre_authorized") == "true").
 		WithTxCode(values.Get("tx_code") == "true").
 		WithType(values.Get("type"))
+}
+
+// ParseCredentialOfferLink parses a credential offer link —
+// openid-credential-offer://?credential_offer_uri=... (OID4VCI §4.1.3) —
+// into the CredentialOfferURI it references.
+func ParseCredentialOfferLink(link string) (*CredentialOfferURI, error) {
+	u, err := url.Parse(link)
+	if err != nil {
+		return nil, fmt.Errorf("parse credential offer link: %w", err)
+	}
+	if u.Scheme != "openid-credential-offer" {
+		return nil, fmt.Errorf("parse credential offer link: unsupported scheme %q", u.Scheme)
+	}
+	offerUri := u.Query().Get("credential_offer_uri")
+	i := strings.LastIndex(offerUri, "/")
+	if i <= 0 || i == len(offerUri)-1 {
+		return nil, fmt.Errorf("parse credential offer link: invalid credential_offer_uri %q", offerUri)
+	}
+	return NewCredentialOfferURI(offerUri[:i], offerUri[i+1:]), nil
 }

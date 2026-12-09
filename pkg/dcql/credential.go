@@ -43,6 +43,17 @@ func NewCredential(raw string) (*Credential, error) {
 	return newJwtVcCredential(raw)
 }
 
+// DisclosableClaims returns the names of the claims c — an SD-JWT VC —
+// can disclose selectively, sorted; none for a jwt_vc_json credential.
+func (c *Credential) DisclosableClaims() []string {
+	names := make([]string, 0, len(c.disclosures))
+	for name := range c.disclosures {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
+}
+
 // Disclose returns c in the form presenting the claims at claimPaths: for
 // an SD-JWT VC, its issuer-signed JWT with only the disclosures of those
 // claims — named by each path's first component — and no key binding JWT;

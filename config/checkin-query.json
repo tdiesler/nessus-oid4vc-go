@@ -1,0 +1,36 @@
+{
+  "credentials": [
+    {
+      "id": "ticket_sd",
+      "format": "dc+sd-jwt",
+      "meta": {"vct_values": ["AirlineTicket"]},
+      "claims": [{"path": ["passengerName"]}, {"path": ["flightNumber"]}, {"path": ["departureDateTime"]}]
+    },
+    {
+      "id": "ticket_jwt",
+      "format": "jwt_vc_json",
+      "meta": {"type_values": [["AirlineTicket"]]},
+      "claims": [
+        {"path": ["credentialSubject", "passengerName"]},
+        {"path": ["credentialSubject", "flightNumber"]},
+        {"path": ["credentialSubject", "departureDateTime"]}
+      ]
+    },
+    {
+      "id": "passport_sd",
+      "format": "dc+sd-jwt",
+      "meta": {"vct_values": ["NaturalPerson"]},
+      "claims": [{"path": ["firstName"]}, {"path": ["familyName"]}]
+    },
+    {
+      "id": "passport_jwt",
+      "format": "jwt_vc_json",
+      "meta": {"type_values": [["NaturalPerson"]]},
+      "claims": [{"path": ["credentialSubject", "firstName"]}, {"path": ["credentialSubject", "familyName"]}]
+    }
+  ],
+  "credential_sets": [
+    {"options": [["ticket_sd"], ["ticket_jwt"]]},
+    {"options": [["passport_sd"], ["passport_jwt"]]}
+  ]
+}

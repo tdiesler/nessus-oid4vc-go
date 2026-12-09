@@ -30,7 +30,11 @@ type AppConfig struct {
 	CredentialConfigurations []CredentialConfig
 	Scopes                   []ScopeConfig
 
-	TrustedIssuers []TrustedIssuerConfig
+	// Databases are Postgres connection URLs by name, each overridable by
+	// its own environment variable (e.g. NESSUS_OID4VC_DATABASES_CHECKIN).
+	Databases map[string]string
+
+	Checkin CheckinConfig
 }
 
 func NewAppConfig() (*AppConfig, error) {
@@ -79,10 +83,16 @@ func NewAppConfig() (*AppConfig, error) {
 		return nil, fmt.Errorf("common: decode Scopes: %w", err)
 	}
 
-	// Credential issuers the verifier trusts
-	if err := v.UnmarshalKey("Oid4vp.TrustedIssuers", &cfg.TrustedIssuers); err != nil {
-		return nil, fmt.Errorf("common: decode Oid4vp.TrustedIssuers: %w", err)
+	// Database connections, each resolved through its own key for env overrides
+	cfg.Databases = map[string]string{}
+	for name := range v.GetStringMapString("Databases") {
+		cfg.Databases[name] = v.GetString("Databases." + name)
 	}
+
+	// The check-in service
+	cfg.Checkin = NewCheckinConfig(v.GetString("Checkin.Addr"), v.GetString("Checkin.Bind"), v.GetString("Checkin.IssuerUrl"),
+		cfg.Databases[v.GetString("Checkin.Database")], v.GetString("Checkin.DcqlQuery"), v.GetString("Checkin.VaultUser"),
+		v.GetString("Checkin.VaultPassword")).WithVaultKubernetesRole(cfg.VaultKubernetesRole)
 	if err := cfg.validateCredentialConfigurations(); err != nil {
 		return nil, err
 	}
@@ -144,7 +154,8 @@ var appConfig *AppConfig
 // and Scopes for internal consistency: unique, non-empty credential
 // configuration ids and scope names, a known claims mapper type per
 // credential configuration — with a path naming the subject for a kv
-// mapper only, and a url, role, and query for a database mapper — and every
+// mapper only, and a declared database, role, and query for a database
+// mapper — and every
 // scope's CredentialConfigurationIds resolving to a declared credential
 // configuration.
 func (cfg *AppConfig) validateCredentialConfigurations() error {
@@ -173,8 +184,11 @@ func (cfg *AppConfig) validateCredentialConfigurations() error {
 				return fmt.Errorf("common: CredentialConfigurations[%s]: claims mapper %q takes no path", cc.Id, mapper.Type)
 			}
 		case ClaimsMapperDatabase:
-			if mapper.Url == "" || mapper.Role == "" || mapper.Query == "" {
-				return fmt.Errorf("common: CredentialConfigurations[%s]: claims mapper %q requires a url, role, and query", cc.Id, mapper.Type)
+			if mapper.Role == "" || mapper.Query == "" {
+				return fmt.Errorf("common: CredentialConfigurations[%s]: claims mapper %q requires a database, role, and query", cc.Id, mapper.Type)
+			}
+			if _, ok := cfg.Databases[mapper.Database]; !ok {
+				return fmt.Errorf("common: CredentialConfigurations[%s]: claims mapper %q names undeclared database %q", cc.Id, mapper.Type, mapper.Database)
 			}
 		default:
 			return fmt.Errorf("common: CredentialConfigurations[%s]: unknown claims mapper type %q", cc.Id, mapper.Type)
@@ -211,6 +225,11 @@ func configFile() string {
 }
 
 // Functions -----------------------------------------------------------------------------------------------------------
+
+// ConfigDir returns the directory holding this project's config files.
+func ConfigDir() string {
+	return filepath.Dir(configFile())
+}
 
 // HomeDir discovers NESSUS_OID4VC_HOME as the repo root — the nearest
 // ancestor of the working directory containing go.mod.

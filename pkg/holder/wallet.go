@@ -2,6 +2,7 @@ package holder
 
 import (
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -139,17 +140,6 @@ func (w *Wallet) CreateOffer(credentialConfigurationId, targetUser string, preAu
 		}
 	}
 	return offer, nil
-}
-
-// CreatePresentationRequest asks the OpenID4VP verifier served alongside
-// h's issuer to create a presentation request labelled label for query, as
-// h's user — who needs permission to create it.
-func (w *Wallet) CreatePresentationRequest(label string, query *protocol.DcqlQuery) (*protocol.PresentationRequestCreated, error) {
-	conn, err := w.activeSession()
-	if err != nil {
-		return nil, err
-	}
-	return createPresentationRequest(w.issuer.IssuerURL, conn.Token.AccessToken, label, query)
 }
 
 // GetCredential fetches a credential for h's user from h's issuer, naming
@@ -364,14 +354,21 @@ func (w *Wallet) Logout() (bool, error) {
 	return true, nil
 }
 
-// Present answers the OpenID4VP presentation request requestUrl with
-// credentials h's user holds with h's issuer: for each credential query
-// the request's DCQL query asks for, the first matching credential — an
-// SD-JWT VC disclosing only the requested claims — bound to the request
-// with the holder key its cnf claim names, POSTed to the request's
-// response_uri. Returns the identifiers of the presented credentials by
-// credential query id.
-func (w *Wallet) Present(requestUrl string) (map[string]string, error) {
+// Present answers the OpenID4VP presentation request requestUrl — an
+// openid4vp:// request, or a verifier's http(s) request endpoint handing
+// out a fresh one — with credentials h's user holds with h's issuer: for
+// each credential query the request's DCQL query asks for, the first
+// matching credential — an SD-JWT VC disclosing only the requested claims
+// — bound to the request with the holder key its cnf claim names, POSTed
+// to the request's response_uri. When the verifier answers with a
+// credential offer as its redirect_uri, the offer goes into h's user's
+// wallet, as a received offer does. Returns what it presented, and the
+// received offer, if any.
+func (w *Wallet) Present(requestUrl string) (*PresentationSummary, error) {
+	requestUrl, err := resolvePresentationRequest(requestUrl)
+	if err != nil {
+		return nil, err
+	}
 	request, err := protocol.ParsePresentationRequest(requestUrl)
 	if err != nil {
 		return nil, err
@@ -399,8 +396,9 @@ func (w *Wallet) Present(requestUrl string) (map[string]string, error) {
 
 	// Present each, bound to the request with its holder key
 	vpToken := map[string][]string{}
-	presented := map[string]string{}
-	for id, selection := range selections {
+	var presented []PresentedCredential
+	for _, id := range slices.Sorted(maps.Keys(selections)) {
+		selection := selections[id]
 		holderKey, err := holderKeyFor(selection.Credential, conn.Keys)
 		if err != nil {
 			return nil, fmt.Errorf("credential %q: %w", identifiers[selection.Credential], err)
@@ -410,23 +408,29 @@ func (w *Wallet) Present(requestUrl string) (map[string]string, error) {
 			return nil, err
 		}
 		vpToken[id] = []string{presentation}
-		presented[id] = identifiers[selection.Credential]
+		presented = append(presented, NewPresentedCredential(id, identifiers[selection.Credential], selection))
 	}
-	if err := postPresentationResponse(request.ResponseUri, protocol.NewPresentationResponse(vpToken, request.State)); err != nil {
-		return nil, err
-	}
-	return presented, nil
-}
-
-// PresentationResult retrieves, as h's user, the result of the
-// presentation request requestId they created at the OpenID4VP verifier
-// served alongside h's issuer.
-func (w *Wallet) PresentationResult(requestId string) (*protocol.VerificationResult, error) {
-	conn, err := w.activeSession()
+	answer, err := postPresentationResponse(request.ResponseUri, protocol.NewPresentationResponse(vpToken, request.State))
 	if err != nil {
 		return nil, err
 	}
-	return fetchVerificationResult(w.issuer.IssuerURL, conn.Token.AccessToken, requestId)
+
+	summary := NewPresentationSummary(request.ClientId, request.DcqlQuery, presented)
+
+	// Keep an offer the verifier redirects to
+	if !strings.HasPrefix(answer.RedirectUri, "openid-credential-offer:") {
+		return summary, nil
+	}
+	offer, err := protocol.ParseCredentialOfferLink(answer.RedirectUri)
+	if err != nil {
+		return nil, err
+	}
+	conn.AddCredentialOfferURI(offer)
+	if err := w.Save(); err != nil {
+		return nil, err
+	}
+	summary.Offer = offer
+	return summary, nil
 }
 
 // Save persists h's issuer back to the holder.
