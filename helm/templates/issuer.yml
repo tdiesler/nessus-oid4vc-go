@@ -1,0 +1,74 @@
+{{- with .Values.deployments.issuer }}
+---
+
+# Issuer ServiceAccount: the identity the issuer logs in to Vault with
+# (Kubernetes auth method)
+#
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: oid4vc-issuer
+---
+
+# Issuer Deployment: the OID4VCI issuer and the OID4VP verifier served
+# alongside it
+#
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: oid4vc-issuer
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: oid4vc-issuer
+  template:
+    metadata:
+      annotations:
+        revision: {{ $.Release.Revision }}
+      labels:
+        app.kubernetes.io/name: oid4vc-issuer
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/release: {{ $.Release.Name }}
+    spec:
+      serviceAccountName: oid4vc-issuer
+      containers:
+        - name: oid4vc-issuer
+          image: {{ .image }}:{{ .version }}
+          imagePullPolicy: {{ .pullPolicy }}
+          env:
+            - name: VAULT_ADDR
+              value: "http://vault:8200"
+            - name: NESSUS_OID4VC_VAULT_KUBERNETESROLE
+              value: "oid4vc-issuer"
+            - name: NESSUS_OID4VC_OID4VCI_ADDR
+              value: "{{ .publicUrl }}"
+            - name: NESSUS_OID4VC_OID4VCI_BIND
+              value: "0.0.0.0:9000"
+          ports:
+            - containerPort: 9000
+          readinessProbe:
+            httpGet:
+              path: /.well-known/openid-credential-issuer
+              port: 9000
+            initialDelaySeconds: 3
+            periodSeconds: 5
+            failureThreshold: 12
+            timeoutSeconds: 5
+---
+
+# Issuer Service
+#
+apiVersion: v1
+kind: Service
+metadata:
+  name: oid4vc-issuer
+spec:
+  type: NodePort
+  ports:
+    - port: 9000
+      nodePort: {{ .nodePort }}
+  selector:
+    app.kubernetes.io/name: oid4vc-issuer
+---
+{{- end }}

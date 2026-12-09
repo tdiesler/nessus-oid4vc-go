@@ -28,3 +28,12 @@ deployments:
     version: "latest"
     nodePort: 30820
     pullPolicy: IfNotPresent
+
+  # Issuer Service (OID4VCI issuer, OID4VP verifier)
+  #
+  issuer:
+    image: "nessus/oid4vc-issuer"
+    version: "dev"
+    nodePort: 30900
+    publicUrl: "http://localhost:30900"
+    pullPolicy: IfNotPresent

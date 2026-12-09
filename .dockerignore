@@ -1,0 +1,7 @@
+.git
+.idea
+.config
+.secret
+bin
+workspace
+helm

@@ -1,8 +1,8 @@
 # Helm Deployment
 
 `values-services.yaml` deploys this project's services — Postgres, Keycloak,
-and Vault — into a local [Rancher Desktop](https://rancherdesktop.io/) (K3s)
-cluster.
+Vault, and the vault issuer — into a local
+[Rancher Desktop](https://rancherdesktop.io/) (K3s) cluster.
 
 ## Prerequisites
 
@@ -32,8 +32,10 @@ scripts/create-signing-keystore
 
 ## Deploy
 
+Build the vault issuer's image, then deploy:
+
 ```bash
-make upgrade
+make images && make upgrade
 ```
 
 which runs:
@@ -49,9 +51,17 @@ helm upgrade --kube-context=rancher-desktop --install nessus-services ./helm -f 
 | PostgreSQL | `postgres:5432` | `localhost:30543` |
 | Keycloak   | `keycloak:8080` | `localhost:30800` |
 | Vault      | `vault:8200`    | `localhost:30820` |
+| Issuer     | `oid4vc-issuer:9000` | `localhost:30900` |
 
 Keycloak UI: http://localhost:30800
 Vault UI/API: http://localhost:30820
+Issuer metadata: http://localhost:30900/.well-known/openid-credential-issuer
+
+The issuer's public URL — its identifier in issued credentials, and the
+base of its endpoints, including the verifier's — is `issuer.publicUrl` in
+`values-services.yaml`. It logs in to Vault with its own service account
+through Vault's Kubernetes auth method, which `scripts/vault-setup`
+configures; it only becomes ready once Vault is initialized and set up.
 
 ## Vault initialization
 

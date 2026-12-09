@@ -69,6 +69,9 @@ vault secrets disable secret >/dev/null 2>&1 || true
 echo "Resetting userpass auth method ..."
 vault auth disable userpass >/dev/null 2>&1 || true
 
+echo "Resetting kubernetes auth method ..."
+vault auth disable kubernetes >/dev/null 2>&1 || true
+
 echo "Resetting OIDC provider 'oid4vc' ..."
 vault delete identity/oidc/provider/oid4vc >/dev/null 2>&1 || true
 
@@ -95,6 +98,36 @@ vault secrets enable transit >/dev/null
 
 echo "Creating issuer signing key 'oid4vc-issuer' ..."
 vault write -f transit/keys/oid4vc-issuer type=ecdsa-p256 >/dev/null
+
+# Kubernetes auth (the issuer's own identity): the issuer pod logs in with
+# its service account token, which Vault reviews through the Kubernetes API
+# with its own service account; the resulting token may only read and sign
+# with the issuer's Transit key.
+#
+ISSUER_NAMESPACE="$(kubectl --context=rancher-desktop config view --minify -o jsonpath='{..namespace}')"
+ISSUER_NAMESPACE="${ISSUER_NAMESPACE:-default}"
+
+echo "Enabling kubernetes auth method ..."
+vault auth enable kubernetes >/dev/null
+vault write auth/kubernetes/config kubernetes_host="https://kubernetes.default.svc" >/dev/null
+
+echo "Writing policy 'oid4vc-issuer' ..."
+vault policy write oid4vc-issuer - >/dev/null <<'EOF'
+path "transit/keys/oid4vc-issuer" {
+  capabilities = ["read"]
+}
+path "transit/sign/oid4vc-issuer" {
+  capabilities = ["update"]
+}
+EOF
+
+echo "Writing kubernetes auth role 'oid4vc-issuer' ..."
+vault write auth/kubernetes/role/oid4vc-issuer \
+  bound_service_account_names=oid4vc-issuer \
+  bound_service_account_namespaces="${ISSUER_NAMESPACE}" \
+  policies=oid4vc-issuer \
+  token_ttl=1h \
+  token_max_ttl=4h >/dev/null
 
 # KV v2 (subject claims)
 #

@@ -61,10 +61,11 @@ type CredentialIssuer struct {
 	httpServer *http.Server
 }
 
-// NewCredentialIssuer constructs a CredentialIssuer for issuer (this
-// service's externally-visible identity — used as the id_token's "iss"
-// claim and to build the discovery document's endpoint URLs), bound to addr.
-func NewCredentialIssuer(baseUrl string) (*CredentialIssuer, error) {
+// NewCredentialIssuer constructs a CredentialIssuer for baseUrl (this
+// service's externally-visible identity — used as the "iss" claim and to
+// build its endpoint URLs), listening on bindAddr — baseUrl's host when
+// empty.
+func NewCredentialIssuer(baseUrl, bindAddr string) (*CredentialIssuer, error) {
 
 	cfg, err := co.GetAppConfig()
 	if err != nil {
@@ -88,11 +89,14 @@ func NewCredentialIssuer(baseUrl string) (*CredentialIssuer, error) {
 	}
 
 	// Bind the address Start will serve on.
-	aux, err := url.Parse(baseUrl)
-	if err != nil {
-		return nil, err
+	if bindAddr == "" {
+		aux, err := url.Parse(baseUrl)
+		if err != nil {
+			return nil, err
+		}
+		bindAddr = aux.Host
 	}
-	listener, err := net.Listen("tcp", aux.Host)
+	listener, err := net.Listen("tcp", bindAddr)
 	if err != nil {
 		return nil, err
 	}
@@ -118,14 +122,14 @@ func NewCredentialIssuer(baseUrl string) (*CredentialIssuer, error) {
 }
 
 // NewCredentialIssuerFromConfig constructs a CredentialIssuer using
-// this project's own AppConfig: cfg.Oid4vciAddr as both its issuer
-// identity and its bind address.
+// this project's own AppConfig: cfg.Oid4vciAddr as its issuer identity,
+// listening on cfg.Oid4vciBind.
 func NewCredentialIssuerFromConfig() (*CredentialIssuer, error) {
 	cfg, err := co.GetAppConfig()
 	if err != nil {
 		return nil, err
 	}
-	return NewCredentialIssuer(cfg.Oid4vciAddr)
+	return NewCredentialIssuer(cfg.Oid4vciAddr, cfg.Oid4vciBind)
 }
 
 func (ci *CredentialIssuer) WithIssuer(issuer string) *CredentialIssuer {
@@ -135,8 +139,16 @@ func (ci *CredentialIssuer) WithIssuer(issuer string) *CredentialIssuer {
 
 // Start begins serving on this server's bound listener in the background,
 // returning immediately — the thing a Kubernetes container's entrypoint
-// would call before blocking on its own signal handling.
+// would call before blocking on its own signal handling. The verifier
+// served alongside trusts ci as an issuer, fetching its keys through the
+// local listener.
 func (ci *CredentialIssuer) Start() error {
+	_, port, err := net.SplitHostPort(ci.listener.Addr().String())
+	if err != nil {
+		return err
+	}
+	ci.verifier.WithTrustedIssuer(ci.Issuer, "http://127.0.0.1:"+port+"/jwks.json")
+
 	ci.httpServer = &http.Server{Handler: NewMux(ci)}
 	go func() { _ = ci.httpServer.Serve(ci.listener) }()
 	return nil

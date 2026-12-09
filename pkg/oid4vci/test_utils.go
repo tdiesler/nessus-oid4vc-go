@@ -82,7 +82,7 @@ func AddTestDatabaseCredentialConfiguration() error {
 // StartTestIssuer constructs and starts a CredentialIssuer for issuer,
 // bound to addr.
 func StartTestIssuer(addr string) (*CredentialIssuer, error) {
-	ci, err := NewCredentialIssuer(addr)
+	ci, err := NewCredentialIssuer(addr, "")
 	if err != nil {
 		return nil, err
 	}

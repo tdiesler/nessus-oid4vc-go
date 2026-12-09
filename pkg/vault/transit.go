@@ -26,7 +26,7 @@ func NewTransitAccessor() *TransitAccessor {
 
 // PublicKey reads keyName's current public key from Vault's transit engine.
 func (s *TransitAccessor) PublicKey(keyName string) (*ecdsa.PublicKey, error) {
-	client, err := RootClient()
+	client, err := IssuerClient()
 	if err != nil {
 		return nil, err
 	}
@@ -77,7 +77,7 @@ func (s *TransitAccessor) PublicKey(keyName string) (*ecdsa.PublicKey, error) {
 // 7518 §3.4) — Vault's "jws" marshaling mode produces exactly that layout,
 // so the result can be used as a JWS signature value with no reformatting.
 func (s *TransitAccessor) Sign(keyName string, message []byte) ([]byte, error) {
-	client, err := RootClient()
+	client, err := IssuerClient()
 	if err != nil {
 		return nil, err
 	}

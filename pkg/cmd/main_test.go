@@ -47,7 +47,6 @@ func TestMain(m *testing.M) {
 		co.ErrorE(err)
 		os.Exit(1)
 	}
-	as.Verifier().WithTrustedIssuer(as.Issuer, as.BaseURL+"/jwks.json")
 
 	snapshot, err := oid4vci.SetupTestIssuer(as.BaseURL)
 	if err != nil {

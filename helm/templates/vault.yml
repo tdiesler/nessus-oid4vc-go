@@ -61,6 +61,29 @@ data:
     wait $pid
 ---
 
+# Vault ServiceAccount: may review service account tokens, which Vault's
+# Kubernetes auth method needs to authenticate pods
+#
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: vault
+---
+
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $.Release.Namespace }}-vault-auth-delegator
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:auth-delegator
+subjects:
+  - kind: ServiceAccount
+    name: vault
+    namespace: {{ $.Release.Namespace }}
+---
+
 # Vault StatefulSet
 #
 # A regular server with integrated storage on a retained volume.
@@ -82,6 +105,7 @@ spec:
         app.kubernetes.io/managed-by: Helm
         app.kubernetes.io/release: {{ $.Release.Name }}
     spec:
+      serviceAccountName: vault
 
       # The image runs Vault as its non-root vault user (uid 100), which
       # must own the storage volume

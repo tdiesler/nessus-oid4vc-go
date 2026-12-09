@@ -61,6 +61,10 @@ current as new conventions get established.
   external Postgres database Vault doesn't own, per credential
   configuration's claims mapper), and the signer (Transit) — the issuer
   service never holds a private key.
+- Deployed (`helm/`), the issuer authenticates to Vault as itself through
+  Vault's Kubernetes auth method with its pod's service account, whose
+  role only allows its Transit key; run locally, it uses the root token.
+  Everything else it does in Vault uses the caller's own token.
 - The holder's wallet issuer configuration (`.config/wallet.<alias>.json`)
   is created by the setup scripts through `oid4vc issuer add`, from
   connection details each script owns — `scripts/vault-setup` reads them

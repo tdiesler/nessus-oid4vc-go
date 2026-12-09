@@ -13,11 +13,19 @@ type AppConfig struct {
 	VaultAddr string
 	RootToken string
 
+	// VaultKubernetesRole is the Vault Kubernetes auth role the issuer logs
+	// in with, using its pod's service account token; empty uses RootToken.
+	VaultKubernetesRole string
+
 	OidcClient   string
 	OidcProvider string
 	RedirectUri  string
 
+	// Oid4vciAddr is the issuer's public URL — its identifier, and the base
+	// of its endpoints — and Oid4vciBind the address it listens on, the
+	// public URL's host when empty.
 	Oid4vciAddr string
+	Oid4vciBind string
 
 	CredentialConfigurations []CredentialConfig
 	Scopes                   []ScopeConfig
@@ -50,12 +58,14 @@ func NewAppConfig() (*AppConfig, error) {
 	}
 
 	cfg := &AppConfig{
-		VaultAddr:    v.GetString("Vault.Addr"),
-		RootToken:    v.GetString("Vault.RootToken"),
-		OidcClient:   v.GetString("Vault.OIDCClient"),
-		OidcProvider: v.GetString("Vault.OIDCProvider"),
-		RedirectUri:  v.GetString("Vault.RedirectURI"),
-		Oid4vciAddr:  v.GetString("Oid4vci.Addr"),
+		VaultAddr:           v.GetString("Vault.Addr"),
+		RootToken:           v.GetString("Vault.RootToken"),
+		VaultKubernetesRole: v.GetString("Vault.KubernetesRole"),
+		OidcClient:          v.GetString("Vault.OIDCClient"),
+		OidcProvider:        v.GetString("Vault.OIDCProvider"),
+		RedirectUri:         v.GetString("Vault.RedirectURI"),
+		Oid4vciAddr:         v.GetString("Oid4vci.Addr"),
+		Oid4vciBind:         v.GetString("Oid4vci.Bind"),
 	}
 	if cfg.VaultAddr == "" {
 		return nil, fmt.Errorf("Vault.Addr is required (set it in %s or VAULT_ADDR)", v.ConfigFileUsed())
