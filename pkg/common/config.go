@@ -162,10 +162,11 @@ var appConfig *AppConfig
 // mapper only, and a declared database, role, and query for a database
 // mapper — and every
 // scope's CredentialConfigurationIds resolving to a declared credential
-// configuration.
+// configuration that doesn't require an offer.
 func (cfg *AppConfig) validateCredentialConfigurations() error {
 
 	ids := make(map[string]bool, len(cfg.CredentialConfigurations))
+	offerRequired := make(map[string]bool)
 	for _, cc := range cfg.CredentialConfigurations {
 		if cc.Id == "" {
 			return fmt.Errorf("common: CredentialConfigurations: id is required")
@@ -199,6 +200,7 @@ func (cfg *AppConfig) validateCredentialConfigurations() error {
 			return fmt.Errorf("common: CredentialConfigurations[%s]: unknown claims mapper type %q", cc.Id, mapper.Type)
 		}
 		ids[cc.Id] = true
+		offerRequired[cc.Id] = cc.OfferRequired
 	}
 
 	names := make(map[string]bool, len(cfg.Scopes))
@@ -215,6 +217,9 @@ func (cfg *AppConfig) validateCredentialConfigurations() error {
 		for _, id := range scope.CredentialConfigurationIds {
 			if !ids[id] {
 				return fmt.Errorf("common: Scopes[%s]: undeclared credential_configuration_id %q", scope.Name, id)
+			}
+			if offerRequired[id] {
+				return fmt.Errorf("common: Scopes[%s]: credential_configuration_id %q requires a credential offer", scope.Name, id)
 			}
 		}
 		names[scope.Name] = true

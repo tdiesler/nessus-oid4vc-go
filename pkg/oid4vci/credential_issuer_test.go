@@ -20,22 +20,6 @@ import (
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/vault"
 )
 
-// TestAirlineTicketNotGrantedByScope logs alice in with every scope that
-// could plausibly name a ticket, and confirms the token grants no ticket
-// configuration: those are granted by no scope, so they issue only through
-// a credential offer.
-func TestAirlineTicketNotGrantedByScope(t *testing.T) {
-	oauth, err := NewOAuthClient()
-	require.NoError(t, err)
-	oauth.WithScope("airline_ticket airline_ticket_sd airline_ticket_jwt natural_person")
-
-	token := loginAs(t, oauth, co.UserAlice)
-	require.NotEmpty(t, token.AuthorizationDetails)
-	for _, detail := range token.AuthorizationDetails {
-		require.NotContains(t, detail.CredentialConfigurationId, "airline_ticket")
-	}
-}
-
 // TestAuthorizedCredentialConfigurationId checks the Credential Endpoint's
 // authorization barrier: an access token may resolve a
 // credential_configuration_id for a credential_identifier its own
@@ -236,6 +220,45 @@ func TestOAuthAuthorization(t *testing.T) {
 				require.Empty(t, claims.PreferredUsername)
 			}
 		})
+	}
+}
+
+// TestOfferRequiredNotGrantedByScope logs alice in with every scope that
+// could plausibly name an offer-required credential configuration, and
+// confirms the token grants none of them: the Credential Endpoint refuses
+// their credential_identifiers with unknown_credential_identifier, so they
+// issue only through a credential offer.
+func TestOfferRequiredNotGrantedByScope(t *testing.T) {
+
+	// Collect the offer-required configurations and scopes that might name them
+	cfg, err := co.GetAppConfig()
+	require.NoError(t, err)
+	var offerRequired []string
+	scopes := []string{"natural_person"}
+	for _, cc := range cfg.CredentialConfigurations {
+		if cc.OfferRequired {
+			offerRequired = append(offerRequired, cc.Id)
+			scopes = append(scopes, cc.Id, strings.TrimSuffix(strings.TrimSuffix(cc.Id, "_sd"), "_jwt"))
+		}
+	}
+	require.NotEmpty(t, offerRequired)
+
+	// Log in with all of them
+	oauth, err := NewOAuthClient()
+	require.NoError(t, err)
+	oauth.WithScope(strings.Join(scopes, " "))
+	token := loginAs(t, oauth, co.UserAlice)
+	require.NotEmpty(t, token.AuthorizationDetails)
+	for _, detail := range token.AuthorizationDetails {
+		require.NotContains(t, offerRequired, detail.CredentialConfigurationId)
+	}
+
+	// The Credential Endpoint refuses each one
+	for _, id := range offerRequired {
+		_, err := authServer.AuthorizedCredentialConfigurationId(token.AccessToken, id+"_0000")
+		var errResp *protocol.ErrorResponse
+		require.ErrorAs(t, err, &errResp)
+		require.Equal(t, protocol.ErrorUnknownCredentialIdentifier, errResp.Code)
 	}
 }
 

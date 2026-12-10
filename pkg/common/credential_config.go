@@ -17,13 +17,16 @@ const ClaimsMapperSubject = "{subject}"
 // CredentialConfig is one statically declared credential configuration this
 // issuer can produce: the format and verifiable credential type a holder
 // receives under its Id, the claims it discloses, and the ClaimsMapper
-// their values come from.
+// their values come from. OfferRequired has it issue only through a
+// credential offer: no ScopeConfig may grant it, so a self-service login
+// never authorizes it.
 type CredentialConfig struct {
-	Id           string
-	Format       string
-	Vct          string
-	Claims       []string
-	ClaimsMapper ClaimsMapperConfig
+	Id            string
+	Format        string
+	Vct           string
+	Claims        []string
+	ClaimsMapper  ClaimsMapperConfig
+	OfferRequired bool
 }
 
 // ClaimsMapperConfig ==========================================================================================================

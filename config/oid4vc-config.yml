@@ -49,6 +49,7 @@ CredentialConfigurations:
   - Id: airline_ticket_sd
     Format: dc+sd-jwt
     Vct: AirlineTicket
+    OfferRequired: true
     Claims: [ticketRef, passengerName, flightNumber, route, departureDateTime]
     ClaimsMapper:
       Type: kv
@@ -56,6 +57,7 @@ CredentialConfigurations:
   - Id: airline_ticket_jwt
     Format: jwt_vc_json
     Vct: AirlineTicket
+    OfferRequired: true
     Claims: [ticketRef, passengerName, flightNumber, route, departureDateTime]
     ClaimsMapper:
       Type: kv
@@ -63,6 +65,7 @@ CredentialConfigurations:
   - Id: boarding_pass_sd
     Format: dc+sd-jwt
     Vct: BoardingPass
+    OfferRequired: true
     Claims: [boardingRef, passengerName, flightNumber, seat, boardingGroup, gate, departureDateTime]
     ClaimsMapper: &boardingPassMapper
       Type: database
@@ -75,11 +78,10 @@ CredentialConfigurations:
   - Id: boarding_pass_jwt
     Format: jwt_vc_json
     Vct: BoardingPass
+    OfferRequired: true
     Claims: [boardingRef, passengerName, flightNumber, seat, boardingGroup, gate, departureDateTime]
     ClaimsMapper: *boardingPassMapper
 
-# A credential configuration no scope grants issues only through a
-# credential offer.
 Scopes:
   - Name: natural_person
     CredentialConfigurationIds: [natural_person_sd, natural_person_jwt]

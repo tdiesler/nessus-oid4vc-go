@@ -35,10 +35,10 @@ func TestAppConfigLoading(t *testing.T) {
 	require.Equal(t, []CredentialConfig{
 		{Id: "natural_person_sd", Format: "dc+sd-jwt", Vct: "NaturalPerson", Claims: claims, ClaimsMapper: ClaimsMapperConfig{Type: ClaimsMapperKv, Path: "subjects/{subject}/natural_person"}},
 		{Id: "natural_person_jwt", Format: "jwt_vc_json", Vct: "NaturalPerson", Claims: claims, ClaimsMapper: ClaimsMapperConfig{Type: ClaimsMapperKv, Path: "subjects/{subject}/natural_person"}},
-		{Id: "airline_ticket_sd", Format: "dc+sd-jwt", Vct: "AirlineTicket", Claims: ticketClaims, ClaimsMapper: ticketMapper},
-		{Id: "airline_ticket_jwt", Format: "jwt_vc_json", Vct: "AirlineTicket", Claims: ticketClaims, ClaimsMapper: ticketMapper},
-		{Id: "boarding_pass_sd", Format: "dc+sd-jwt", Vct: "BoardingPass", Claims: boardingClaims, ClaimsMapper: boardingMapper},
-		{Id: "boarding_pass_jwt", Format: "jwt_vc_json", Vct: "BoardingPass", Claims: boardingClaims, ClaimsMapper: boardingMapper},
+		{Id: "airline_ticket_sd", Format: "dc+sd-jwt", Vct: "AirlineTicket", Claims: ticketClaims, ClaimsMapper: ticketMapper, OfferRequired: true},
+		{Id: "airline_ticket_jwt", Format: "jwt_vc_json", Vct: "AirlineTicket", Claims: ticketClaims, ClaimsMapper: ticketMapper, OfferRequired: true},
+		{Id: "boarding_pass_sd", Format: "dc+sd-jwt", Vct: "BoardingPass", Claims: boardingClaims, ClaimsMapper: boardingMapper, OfferRequired: true},
+		{Id: "boarding_pass_jwt", Format: "jwt_vc_json", Vct: "BoardingPass", Claims: boardingClaims, ClaimsMapper: boardingMapper, OfferRequired: true},
 	}, cfg.CredentialConfigurations)
 	require.Equal(t, []ScopeConfig{
 		{Name: "natural_person", CredentialConfigurationIds: []string{"natural_person_sd", "natural_person_jwt"}},
@@ -137,6 +137,14 @@ func TestValidateCredentialConfigurations(t *testing.T) {
 				Scopes:                   []ScopeConfig{{Name: "natural_person", CredentialConfigurationIds: []string{"does_not_exist"}}},
 			},
 			wantError: `undeclared credential_configuration_id "does_not_exist"`,
+		},
+		{
+			name: "scope grants offer-required credential configuration",
+			cfg: AppConfig{
+				CredentialConfigurations: []CredentialConfig{{Id: "x", Format: "dc+sd-jwt", Vct: "X", ClaimsMapper: kvMapper, OfferRequired: true}},
+				Scopes:                   []ScopeConfig{{Name: "x", CredentialConfigurationIds: []string{"x"}}},
+			},
+			wantError: `credential_configuration_id "x" requires a credential offer`,
 		},
 	}
 
