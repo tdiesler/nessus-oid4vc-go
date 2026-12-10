@@ -65,6 +65,9 @@ EOF
 echo "Resetting transit secrets engine ..."
 vault secrets disable transit >/dev/null 2>&1 || true
 
+echo "Resetting PKI secrets engine ..."
+vault secrets disable pki >/dev/null 2>&1 || true
+
 echo "Resetting KV secrets engine ..."
 vault secrets disable secret >/dev/null 2>&1 || true
 
@@ -100,6 +103,18 @@ vault secrets enable transit >/dev/null
 
 echo "Creating issuer signing key 'oid4vc-issuer' ..."
 vault write -f transit/keys/oid4vc-issuer type=ecdsa-p256 >/dev/null
+
+# PKI (verifier certificates): Vault's own certificate authority certifies
+# each verifier's Transit signing key (see create_verifier_key), and
+# wallets trust it as the anchor for verifiers' signed presentation
+# requests.
+#
+echo "Enabling PKI secrets engine ..."
+vault secrets enable pki >/dev/null
+vault secrets tune -max-lease-ttl=87600h pki >/dev/null
+
+echo "Generating verifier CA ..."
+vault write pki/root/generate/internal common_name="oid4vc verifier CA" key_type=ec key_bits=256 ttl=87600h >/dev/null
 
 # Kubernetes auth (the issuer's own identity): the issuer pod logs in with
 # its service account token, which Vault reviews through the Kubernetes API
@@ -234,6 +249,26 @@ add_group_member() {
   local members
   members="$(vault read -format=json "identity/group/name/${group}" | jq -r --arg id "${entity_id}" '(.data.member_entity_ids // []) + [$id] | unique | join(",")')"
   vault write "identity/group/name/${group}" member_entity_ids="${members}" >/dev/null
+}
+
+# Creates a verifier's Transit signing key, and has the PKI engine certify
+# it as the verifier's name: Transit creates a CSR for its own key from a
+# template naming the subject, the CA signs it, and the chain — leaf, then
+# CA — is stored back with the key, which never leaves Vault.
+create_verifier_key() {
+  local key="$1"
+  local tmp
+  tmp="$(mktemp -d)"
+
+  echo "Creating verifier signing key '${key}' ..."
+  vault write -f "transit/keys/${key}" type=ecdsa-p256 >/dev/null
+  openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+    -keyout "${tmp}/template.key" -subj "/CN=${key}/O=oid4vc" -out "${tmp}/template.csr" 2>/dev/null
+  vault write -field=csr "transit/keys/${key}/csr" csr=@"${tmp}/template.csr" > "${tmp}/key.csr"
+  vault write -field=certificate pki/sign-verbatim csr=@"${tmp}/key.csr" ttl=8760h > "${tmp}/leaf.pem"
+  printf '%s\n%s\n' "$(cat "${tmp}/leaf.pem")" "$(vault read -field=certificate pki/cert/ca)" > "${tmp}/chain.pem"
+  vault write "transit/keys/${key}/set-certificate" certificate_chain=@"${tmp}/chain.pem" >/dev/null
+  rm -rf "${tmp}"
 }
 
 create_user() {
@@ -451,8 +486,23 @@ vault write auth/kubernetes/role/checkin \
   token_ttl=1h \
   token_max_ttl=4h >/dev/null
 
+# The check-in desk signs its presentation requests with its own Transit
+# key — a permission of the desk's entity itself, not of check-in staff.
+#
+create_verifier_key oid4vc-checkin
+
+echo "Writing policy 'oid4vc-checkin' ..."
+vault policy write oid4vc-checkin - >/dev/null <<'EOF'
+path "transit/keys/oid4vc-checkin" {
+  capabilities = ["read"]
+}
+path "transit/sign/oid4vc-checkin" {
+  capabilities = ["update"]
+}
+EOF
+
 echo "Creating identity entity 'checkin-desk' ..."
-CHECKIN_ENTITY_ID="$(vault write -field=id -f identity/entity name=checkin-desk)"
+CHECKIN_ENTITY_ID="$(vault write -field=id -f identity/entity name=checkin-desk policies=oid4vc-checkin)"
 vault write -f identity/entity-alias \
   name="${ISSUER_NAMESPACE}/oid4vc-checkin" \
   canonical_id="${CHECKIN_ENTITY_ID}" \
@@ -460,6 +510,33 @@ vault write -f identity/entity-alias \
 
 echo "Adding 'checkin-desk' to identity group 'checkin-staff' ..."
 add_group_member checkin-staff "${CHECKIN_ENTITY_ID}"
+
+# Gate onboarding ------------------------------------------------------------------------------------------------------
+
+# The boarding gate acts in Vault as itself only to sign its presentation
+# requests: its pod logs in through the kubernetes auth method with its
+# service account, and the resulting token may only read and sign with the
+# gate's Transit key.
+#
+create_verifier_key oid4vc-gate
+
+echo "Writing policy 'oid4vc-gate' ..."
+vault policy write oid4vc-gate - >/dev/null <<'EOF'
+path "transit/keys/oid4vc-gate" {
+  capabilities = ["read"]
+}
+path "transit/sign/oid4vc-gate" {
+  capabilities = ["update"]
+}
+EOF
+
+echo "Writing kubernetes auth role 'gate' ..."
+vault write auth/kubernetes/role/gate \
+  bound_service_account_names=oid4vc-gate \
+  bound_service_account_namespaces="${ISSUER_NAMESPACE}" \
+  policies=oid4vc-gate \
+  token_ttl=1h \
+  token_max_ttl=4h >/dev/null
 
 # Holder wallet --------------------------------------------------------------------------------------------------------
 
@@ -469,12 +546,21 @@ oid4vc() {
   "${PROJECT_DIR}/bin/oid4vc" "$@"
 }
 
-# The deployed issuer caches its Transit key and its own Vault token from
-# startup, both recreated above — so restart it before the holder steps
-# talk to it.
-echo "Restarting the deployed vault issuer ..."
-kubectl --context=rancher-desktop rollout restart deployment/oid4vc-issuer >/dev/null
-kubectl --context=rancher-desktop rollout status deployment/oid4vc-issuer --timeout=120s >/dev/null
+# The deployed services cache their Transit keys — the verifiers also
+# their certificate chains — and their own Vault tokens from startup, all
+# recreated above — so restart them before the holder steps talk to them.
+for deployment in oid4vc-issuer oid4vc-checkin oid4vc-gate; do
+  echo "Restarting the deployed ${deployment} ..."
+  kubectl --context=rancher-desktop rollout restart "deployment/${deployment}" >/dev/null
+done
+for deployment in oid4vc-issuer oid4vc-checkin oid4vc-gate; do
+  kubectl --context=rancher-desktop rollout status "deployment/${deployment}" --timeout=120s >/dev/null
+done
+
+# The holder trusts presentation requests from verifiers Vault's CA
+# certifies.
+echo "Writing the holder's verifier trust anchor ..."
+vault read -field=certificate pki/cert/ca > "${PROJECT_DIR}/.config/verifier-ca.pem"
 
 echo "Registering issuer 'vault' with the holder wallet ..."
 

@@ -84,7 +84,7 @@ func (o *VpPresentOpts) printSummary(summary *holder.PresentationSummary) error 
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Verifier %s asks for:\n%s\n", summary.Verifier, query)
+	fmt.Printf("Verifier %s (%s) asks for:\n%s\n", summary.VerifierName, summary.Verifier, query)
 
 	fmt.Println("\nPresenting:")
 	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)

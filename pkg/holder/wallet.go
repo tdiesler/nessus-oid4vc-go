@@ -356,7 +356,8 @@ func (w *Wallet) Logout() (bool, error) {
 
 // Present answers the OpenID4VP presentation request requestUrl — an
 // openid4vp:// request, or a verifier's http(s) request endpoint handing
-// out a fresh one — with credentials h's user holds with h's issuer: for
+// out a fresh one — signed by a verifier whose certificate the wallet's
+// verifier trust anchors certify, with credentials h's user holds with h's issuer: for
 // each credential query the request's DCQL query asks for, the first
 // matching credential — an SD-JWT VC disclosing only the requested claims
 // — bound to the request with the holder key its cnf claim names, POSTed
@@ -369,7 +370,11 @@ func (w *Wallet) Present(requestUrl string) (*PresentationSummary, error) {
 	if err != nil {
 		return nil, err
 	}
-	request, err := protocol.ParsePresentationRequest(requestUrl)
+	roots, err := loadVerifierTrustAnchors()
+	if err != nil {
+		return nil, err
+	}
+	request, verifierCert, err := verifyPresentationRequest(requestUrl, roots)
 	if err != nil {
 		return nil, err
 	}
@@ -415,7 +420,7 @@ func (w *Wallet) Present(requestUrl string) (*PresentationSummary, error) {
 		return nil, err
 	}
 
-	summary := NewPresentationSummary(request.ClientId, request.DcqlQuery, presented)
+	summary := NewPresentationSummary(request.ClientId, verifierCert.Subject.CommonName, request.DcqlQuery, presented)
 	summary.Board = answer.Board
 
 	// Keep an offer the verifier redirects to

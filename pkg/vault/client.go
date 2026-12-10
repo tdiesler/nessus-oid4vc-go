@@ -14,9 +14,9 @@ import (
 // account token.
 const serviceAccountTokenPath = "/var/run/secrets/kubernetes.io/serviceaccount/token"
 
-// issuerLogin caches the issuer service's own Vault token, from its
+// serviceLogin caches the running service's own Vault token, from its
 // Kubernetes auth login.
-var issuerLogin struct {
+var serviceLogin struct {
 	mu    sync.Mutex
 	token *AccessToken
 }
@@ -40,12 +40,12 @@ func NewClient(token ...string) (*api.Client, error) {
 	return client, nil
 }
 
-// IssuerClient returns a Vault client authenticated as the issuer service
-// itself: logged in through the Kubernetes auth method as role
+// ServiceClient returns a Vault client authenticated as the service this
+// process runs — the issuer, check-in, or gate — itself: logged in through the Kubernetes auth method as role
 // cfg.VaultKubernetesRole with its pod's service account token — logging
 // in again shortly before that token expires — or, without a role, with
 // the root token.
-func IssuerClient() (*api.Client, error) {
+func ServiceClient() (*api.Client, error) {
 	cfg, err := co.GetAppConfig()
 	if err != nil {
 		return nil, err
@@ -54,14 +54,14 @@ func IssuerClient() (*api.Client, error) {
 		return RootClient()
 	}
 
-	issuerLogin.mu.Lock()
-	defer issuerLogin.mu.Unlock()
-	if issuerLogin.token == nil || time.Until(issuerLogin.token.ExpiresAt) < time.Minute {
-		if issuerLogin.token, err = KubernetesLogin(cfg.VaultKubernetesRole); err != nil {
+	serviceLogin.mu.Lock()
+	defer serviceLogin.mu.Unlock()
+	if serviceLogin.token == nil || time.Until(serviceLogin.token.ExpiresAt) < time.Minute {
+		if serviceLogin.token, err = KubernetesLogin(cfg.VaultKubernetesRole); err != nil {
 			return nil, err
 		}
 	}
-	return NewClient(issuerLogin.token.Token)
+	return NewClient(serviceLogin.token.Token)
 }
 
 // RootClient returns a Vault client authenticated with the local dev

@@ -1,20 +1,19 @@
-package oid4vci
+package vault
 
 import (
 	"fmt"
 
 	"github.com/go-jose/go-jose/v4"
-	"github.com/tdiesler/nessus-oid4vc-go/pkg/vault"
 )
 
 // TransitSigner ============================================================================================================
 
 // TransitSigner is a jose.OpaqueSigner backed by Vault's transit secrets
-// engine: id_token signing operations never touch a private key locally,
-// matching this project's architecture decision that the issuer service
-// never holds a private key — Vault always signs.
+// engine: the service using it — the issuer signing credentials, a
+// verifier signing presentation requests — never holds a private key,
+// Vault always signs.
 type TransitSigner struct {
-	accessor *vault.TransitAccessor
+	accessor *TransitAccessor
 	keyName  string
 	public   *jose.JSONWebKey
 }
@@ -22,7 +21,7 @@ type TransitSigner struct {
 // NewTransitSigner constructs a TransitSigner for keyName, fetching its
 // current public key from Vault so JWKS lookups need no further round trip.
 func NewTransitSigner(keyName string) (*TransitSigner, error) {
-	accessor := vault.NewTransitAccessor()
+	accessor := NewTransitAccessor()
 	pub, err := accessor.PublicKey(keyName)
 	if err != nil {
 		return nil, fmt.Errorf("transit signer %q: %w", keyName, err)

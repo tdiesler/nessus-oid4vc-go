@@ -59,15 +59,19 @@ current as new conventions get established.
   (OIDC/userpass → Identity entities), the claims source (KV v2, Identity
   entity metadata, or — brokered by its database secrets engine — an
   external Postgres database Vault doesn't own, per credential
-  configuration's claims mapper), and the signer (Transit) — the issuer
-  service never holds a private key.
+  configuration's claims mapper), the signer (Transit) — no service ever
+  holds a private key: the issuer signs credentials, the verifiers
+  (check-in, gate) their presentation requests — and the verifiers'
+  certificate authority (PKI), which certifies their Transit keys and
+  which the holder's wallet trusts as its verifier trust anchor.
 - Deployed (`helm/`), services authenticate to Vault as themselves through
   Vault's Kubernetes auth method with their pod's service account — no
-  passwords or tokens in Kubernetes secrets. The issuer's role only allows
-  its Transit key; run locally, it uses the root token. Everything else it
-  does in Vault uses the caller's own token. The check-in service's
-  service account belongs to its own entity, whose group memberships
-  decide what it may do.
+  passwords or tokens in Kubernetes secrets. The issuer's and the gate's
+  roles only allow their own Transit key; run locally, every service
+  signs with the root token. Everything else the issuer does in Vault
+  uses the caller's own token. The check-in service's service account
+  belongs to its own entity, which may sign with the desk's Transit key
+  and whose group memberships decide what else it may do.
 - The holder's wallet issuer configuration (`.config/wallet.<alias>.json`)
   is created by the setup scripts through `oid4vc issuer add`, from
   connection details each script owns — `scripts/vault-setup` reads the

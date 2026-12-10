@@ -8,7 +8,8 @@
 // handing the verified credentials to the service, whose answer becomes
 // the response's redirect_uri.
 //
-// Requests use the redirect_uri Client Identifier Prefix and are passed by
-// value; handlers.go is the only file in the package that knows about
-// net/http.
+// Requests are Request Objects signed with the verifier's key, carrying
+// the certificate chain that certifies it, identified by the x509_hash
+// Client Identifier Prefix, and passed by value; handlers.go is the only
+// file in the package that knows about net/http.
 package oid4vp

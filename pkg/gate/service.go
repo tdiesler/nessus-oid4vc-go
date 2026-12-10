@@ -12,9 +12,14 @@ import (
 	co "github.com/tdiesler/nessus-oid4vc-go/pkg/common"
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/oid4vp"
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/protocol"
+	"github.com/tdiesler/nessus-oid4vc-go/pkg/vault"
 )
 
 const (
+
+	// signingKey is the Vault Transit key the gate signs its presentation
+	// requests with, certified by the certificate chain stored with it.
+	signingKey = "oid4vc-gate"
 
 	// requestPath is where wallets fetch a fresh boarding presentation
 	// request.
@@ -36,8 +41,10 @@ type Service struct {
 }
 
 // NewService constructs the gate Service cfg configures: it loads the DCQL
-// query, trusts the issuer at cfg.IssuerUrl — its identifier from its
-// metadata, its keys from its JWKS — and binds its listener.
+// query, signs its presentation requests with its Vault Transit key,
+// certified by the chain stored with it, trusts the issuer at
+// cfg.IssuerUrl — its identifier from its metadata, its keys from its
+// JWKS — and binds its listener.
 func NewService(cfg co.GateConfig) (*Service, error) {
 	if cfg.Addr == "" || cfg.IssuerUrl == "" || cfg.DcqlQuery == "" || cfg.Name == "" {
 		return nil, fmt.Errorf("gate: addr, issuer url, dcql query, and name are required")
@@ -53,12 +60,22 @@ func NewService(cfg co.GateConfig) (*Service, error) {
 		return nil, fmt.Errorf("gate: %s: %w", cfg.DcqlQuery, err)
 	}
 
+	// Sign requests with the gate's Transit key, certified by its chain
+	signer, err := vault.NewTransitSigner(signingKey)
+	if err != nil {
+		return nil, fmt.Errorf("gate: %w", err)
+	}
+	chain, err := vault.NewTransitAccessor().CertificateChain(signingKey)
+	if err != nil {
+		return nil, fmt.Errorf("gate: %w", err)
+	}
+
 	// Trust the issuer of the boarding passes and passports
 	metadata, err := co.NewHttpGetRequest(cfg.IssuerUrl + "/.well-known/openid-credential-issuer").Fetch[protocol.CredentialIssuerMetadata](http.DefaultClient)
 	if err != nil {
 		return nil, fmt.Errorf("gate: discover issuer: %w", err)
 	}
-	verifier, err := oid4vp.NewVerifier(cfg.Addr+requestPath+"/response", query)
+	verifier, err := oid4vp.NewVerifier(cfg.Addr+requestPath+"/response", query, signer, chain)
 	if err != nil {
 		return nil, err
 	}

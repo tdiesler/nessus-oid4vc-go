@@ -14,8 +14,8 @@ import (
 func TestRequestStoreAnswer(t *testing.T) {
 	store := NewRequestStore()
 	query := protocol.NewDcqlQuery(protocol.NewCredentialQuery("passport", protocol.FormatDcSdJwt))
-	store.Put(NewRequestState(protocol.NewPresentationRequest("https://verifier.test/r", "n", "s", query), time.Minute))
-	store.Put(NewRequestState(protocol.NewPresentationRequest("https://verifier.test/r", "n2", "expired", query), -time.Second))
+	store.Put(NewRequestState(protocol.NewPresentationRequest("x509_hash:abc", "https://verifier.test/r", "n", "s", query), time.Minute))
+	store.Put(NewRequestState(protocol.NewPresentationRequest("x509_hash:abc", "https://verifier.test/r", "n2", "expired", query), -time.Second))
 
 	request, err := store.Answer("s")
 	require.NoError(t, err)

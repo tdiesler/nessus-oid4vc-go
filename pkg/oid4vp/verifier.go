@@ -1,7 +1,9 @@
 package oid4vp
 
 import (
+	"crypto"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -11,6 +13,7 @@ import (
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
+	"github.com/go-jose/go-jose/v4/jwt"
 	co "github.com/tdiesler/nessus-oid4vc-go/pkg/common"
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/dcql"
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/protocol"
@@ -32,35 +35,58 @@ var signingAlgorithms = []jose.SignatureAlgorithm{jose.ES256}
 
 // Verifier ============================================================================================================
 
-// Verifier creates OpenID4VP presentation requests for its DCQL query and
+// Verifier creates OpenID4VP presentation requests for its DCQL query —
+// Request Objects signed with its key, identified by its certificate — and
 // verifies wallets' direct_post responses to them, answered at its
 // ResponseUri.
 type Verifier struct {
-	ResponseUri string
-	query       *protocol.DcqlQuery
-	trusted     map[string]string
-	requests    *RequestStore
+	ResponseUri   string
+	clientId      string
+	query         *protocol.DcqlQuery
+	requestSigner jose.Signer
+	trusted       map[string]string
+	requests      *RequestStore
 
 	mu   sync.Mutex
 	jwks map[string]*jose.JSONWebKeySet
 }
 
 // NewVerifier constructs a Verifier requesting presentations for query,
-// answered at responseUri, accepting credentials from no issuer until
-// WithTrustedIssuer adds one.
-func NewVerifier(responseUri string, query *protocol.DcqlQuery) (*Verifier, error) {
-	if responseUri == "" || query == nil {
-		return nil, fmt.Errorf("oid4vp: a response uri and dcql query are required")
+// answered at responseUri, signing its requests with signer, whose key
+// chain's leaf certifies — chain travels with each request, and its leaf
+// is the Verifier's x509_hash Client Identifier. It accepts credentials
+// from no issuer until WithTrustedIssuer adds one.
+func NewVerifier(responseUri string, query *protocol.DcqlQuery, signer jose.OpaqueSigner, chain []*x509.Certificate) (*Verifier, error) {
+	if responseUri == "" || query == nil || signer == nil || len(chain) == 0 {
+		return nil, fmt.Errorf("oid4vp: a response uri, dcql query, signer, and certificate chain are required")
 	}
 	if err := query.Validate(); err != nil {
 		return nil, err
 	}
+	leafKey, ok := chain[0].PublicKey.(interface{ Equal(crypto.PublicKey) bool })
+	if !ok || !leafKey.Equal(signer.Public().Key) {
+		return nil, fmt.Errorf("oid4vp: the certificate chain's leaf doesn't certify the signer's key")
+	}
+
+	// Sign requests carrying the certificate chain
+	x5c := make([]string, len(chain))
+	for i, cert := range chain {
+		x5c[i] = base64.StdEncoding.EncodeToString(cert.Raw)
+	}
+	options := (&jose.SignerOptions{}).WithType(protocol.RequestObjectType).WithHeader("x5c", x5c)
+	requestSigner, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: signer}, options)
+	if err != nil {
+		return nil, fmt.Errorf("oid4vp: %w", err)
+	}
+
 	return &Verifier{
-		ResponseUri: responseUri,
-		query:       query,
-		trusted:     map[string]string{},
-		requests:    NewRequestStore(),
-		jwks:        map[string]*jose.JSONWebKeySet{},
+		ResponseUri:   responseUri,
+		clientId:      protocol.X509HashClientId(chain[0]),
+		query:         query,
+		requestSigner: requestSigner,
+		trusted:       map[string]string{},
+		requests:      NewRequestStore(),
+		jwks:          map[string]*jose.JSONWebKeySet{},
 	}, nil
 }
 
@@ -71,10 +97,10 @@ func (v *Verifier) WithTrustedIssuer(issuer, jwksUri string) *Verifier {
 	return v
 }
 
-// ClientId returns v's Client Identifier: its response URI, with the
-// redirect_uri Client Identifier Prefix.
+// ClientId returns v's Client Identifier: its leaf certificate's hash,
+// with the x509_hash Client Identifier Prefix.
 func (v *Verifier) ClientId() string {
-	return protocol.ClientIdPrefixRedirectUri + v.ResponseUri
+	return v.clientId
 }
 
 // CreateRequest creates a fresh presentation request for v's DCQL query,
@@ -87,7 +113,7 @@ func (v *Verifier) CreateRequest() (*RequestState, error) {
 			return nil, err
 		}
 	}
-	request := NewRequestState(protocol.NewPresentationRequest(v.ResponseUri, nonce, state, v.query), requestTTL)
+	request := NewRequestState(protocol.NewPresentationRequest(v.clientId, v.ResponseUri, nonce, state, v.query), requestTTL)
 	v.requests.Put(request)
 	return request, nil
 }
@@ -109,6 +135,16 @@ func (v *Verifier) HandleResponse(response *protocol.PresentationResponse) (map[
 		return nil, protocol.NewErrorResponse(protocol.ErrorInvalidRequest, "%v", err)
 	}
 	return credentials, nil
+}
+
+// RequestUrl signs request as a Request Object and renders the
+// openid4vp:// URI passing it by value.
+func (v *Verifier) RequestUrl(request *protocol.PresentationRequest) (string, error) {
+	requestObject, err := jwt.Signed(v.requestSigner).Claims(request).Serialize()
+	if err != nil {
+		return "", fmt.Errorf("sign presentation request: %w", err)
+	}
+	return request.ToRequestUrl(requestObject), nil
 }
 
 // Private -------------------------------------------------------------------------------------------------------------

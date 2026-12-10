@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"encoding/json"
 	"net/url"
 	"strings"
 	"testing"
@@ -8,47 +9,70 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestParsePresentationRequest checks a PresentationRequest round-trips
-// through its openid4vp:// URI, and that parsing rejects an unsupported
-// scheme, response_type, or response_mode, a missing nonce, a client_id
-// not naming the response_uri, and an invalid DCQL query.
-func TestParsePresentationRequest(t *testing.T) {
+// TestParsePresentationRequestObject checks a PresentationRequest
+// round-trips through its Request Object claims, and that parsing rejects
+// an unsupported aud, response_type, response_mode, or client_id, a
+// missing response_uri or nonce, and an invalid DCQL query.
+func TestParsePresentationRequestObject(t *testing.T) {
 	query := NewDcqlQuery(NewCredentialQuery("passport", FormatDcSdJwt).WithVctValues("NaturalPerson"))
-	req := NewPresentationRequest("https://verifier.test/oid4vp/response", "n-1", "s-1", query)
-	require.Equal(t, "redirect_uri:https://verifier.test/oid4vp/response", req.ClientId)
-
-	requestUrl, err := req.ToRequestUrl()
+	req := NewPresentationRequest("x509_hash:abc", "https://verifier.test/oid4vp/response", "n-1", "s-1", query)
+	payload, err := json.Marshal(req)
 	require.NoError(t, err)
-	require.True(t, strings.HasPrefix(requestUrl, "openid4vp://?"))
-	parsed, err := ParsePresentationRequest(requestUrl)
+	parsed, err := ParsePresentationRequestObject(payload)
 	require.NoError(t, err)
 	require.Equal(t, req, parsed)
 
-	tamper := func(name, value string) string {
-		u, err := url.Parse(requestUrl)
-		require.NoError(t, err)
-		q := u.Query()
-		if value == "" {
-			q.Del(name)
+	tamper := func(name string, value any) []byte {
+		var claims map[string]any
+		require.NoError(t, json.Unmarshal(payload, &claims))
+		if value == nil {
+			delete(claims, name)
 		} else {
-			q.Set(name, value)
+			claims[name] = value
 		}
-		u.RawQuery = q.Encode()
-		return u.String()
+		data, err := json.Marshal(claims)
+		require.NoError(t, err)
+		return data
 	}
+	for _, c := range []struct {
+		payload   []byte
+		wantError string
+	}{
+		{payload: tamper("aud", "https://wallet.test"), wantError: `unsupported aud "https://wallet.test"`},
+		{payload: tamper("response_type", "code"), wantError: `unsupported response_type "code"`},
+		{payload: tamper("response_mode", "fragment"), wantError: `unsupported response_mode "fragment"`},
+		{payload: tamper("response_uri", nil), wantError: "response_uri is required"},
+		{payload: tamper("nonce", nil), wantError: "nonce is required"},
+		{payload: tamper("client_id", "redirect_uri:https://verifier.test/oid4vp/response"), wantError: "unsupported client_id"},
+		{payload: tamper("dcql_query", nil), wantError: "dcql_query is required"},
+		{payload: tamper("dcql_query", map[string]any{"credentials": []any{}}), wantError: "credentials must not be empty"},
+	} {
+		_, err := ParsePresentationRequestObject(c.payload)
+		require.ErrorContains(t, err, c.wantError)
+	}
+}
+
+// TestParsePresentationRequestUrl checks a request URL round-trips its
+// client_id and Request Object, and that parsing rejects an unsupported
+// scheme and a missing client_id or request.
+func TestParsePresentationRequestUrl(t *testing.T) {
+	req := NewPresentationRequest("x509_hash:abc", "https://verifier.test/oid4vp/response", "n-1", "s-1", nil)
+	requestUrl := req.ToRequestUrl("header.payload.signature")
+	require.True(t, strings.HasPrefix(requestUrl, "openid4vp://?"))
+	clientId, requestObject, err := ParsePresentationRequestUrl(requestUrl)
+	require.NoError(t, err)
+	require.Equal(t, "x509_hash:abc", clientId)
+	require.Equal(t, "header.payload.signature", requestObject)
+
 	for _, c := range []struct {
 		requestUrl string
 		wantError  string
 	}{
 		{requestUrl: strings.Replace(requestUrl, "openid4vp:", "https:", 1), wantError: `unsupported scheme "https"`},
-		{requestUrl: tamper("response_type", "code"), wantError: `unsupported response_type "code"`},
-		{requestUrl: tamper("response_mode", "fragment"), wantError: `unsupported response_mode "fragment"`},
-		{requestUrl: tamper("nonce", ""), wantError: "nonce is required"},
-		{requestUrl: tamper("client_id", "x509_san_dns:verifier.test"), wantError: `unsupported client_id`},
-		{requestUrl: tamper("client_id", "redirect_uri:https://other.test/cb"), wantError: "client_id doesn't name response_uri"},
-		{requestUrl: tamper("dcql_query", `{"credentials": []}`), wantError: "credentials must not be empty"},
+		{requestUrl: "openid4vp://?request=header.payload.signature", wantError: "client_id and request are required"},
+		{requestUrl: "openid4vp://?client_id=x509_hash:abc", wantError: "client_id and request are required"},
 	} {
-		_, err := ParsePresentationRequest(c.requestUrl)
+		_, _, err := ParsePresentationRequestUrl(c.requestUrl)
 		require.ErrorContains(t, err, c.wantError)
 	}
 }

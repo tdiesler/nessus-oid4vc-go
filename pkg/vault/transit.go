@@ -13,9 +13,9 @@ import (
 
 // TransitAccessor ===============================================================================================
 
-// TransitAccessor accesses Vault's transit secrets engine for issuer-side
-// signing: the issuer service never holds a private key itself, it only
-// ever asks Vault to sign on its behalf.
+// TransitAccessor accesses Vault's transit secrets engine as the running
+// service (see ServiceClient) for signing: the service never holds a
+// private key itself, it only ever asks Vault to sign on its behalf.
 type TransitAccessor struct {
 }
 
@@ -24,37 +24,46 @@ func NewTransitAccessor() *TransitAccessor {
 	return &TransitAccessor{}
 }
 
-// PublicKey reads keyName's current public key from Vault's transit engine.
-func (s *TransitAccessor) PublicKey(keyName string) (*ecdsa.PublicKey, error) {
-	client, err := IssuerClient()
+// CertificateChain reads the certificate chain stored with keyName's
+// current version in Vault's transit engine — its leaf certifying the key,
+// followed by its issuers.
+func (s *TransitAccessor) CertificateChain(keyName string) ([]*x509.Certificate, error) {
+	versionData, err := s.latestVersion(keyName)
 	if err != nil {
 		return nil, err
 	}
+	chainPem, _ := versionData["certificate_chain"].(string)
+	if chainPem == "" {
+		return nil, fmt.Errorf("transit key %q: no certificate chain", keyName)
+	}
 
-	secret, err := client.Logical().Read("transit/keys/" + keyName)
+	var chain []*x509.Certificate
+	for rest := []byte(chainPem); ; {
+		var block *pem.Block
+		if block, rest = pem.Decode(rest); block == nil {
+			break
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			return nil, fmt.Errorf("transit key %q: parse certificate chain: %w", keyName, err)
+		}
+		chain = append(chain, cert)
+	}
+	if len(chain) == 0 {
+		return nil, fmt.Errorf("transit key %q: no certificate in chain", keyName)
+	}
+	return chain, nil
+}
+
+// PublicKey reads keyName's current public key from Vault's transit engine.
+func (s *TransitAccessor) PublicKey(keyName string) (*ecdsa.PublicKey, error) {
+	versionData, err := s.latestVersion(keyName)
 	if err != nil {
-		return nil, fmt.Errorf("read transit key %q: %w", keyName, err)
-	}
-	if secret == nil {
-		return nil, fmt.Errorf("transit key %q not found", keyName)
-	}
-
-	version, err := latestKeyVersion(secret.Data)
-	if err != nil {
-		return nil, fmt.Errorf("transit key %q: %w", keyName, err)
-	}
-
-	versions, ok := secret.Data["keys"].(map[string]any)
-	if !ok {
-		return nil, fmt.Errorf("transit key %q: no key versions", keyName)
-	}
-	versionData, ok := versions[version].(map[string]any)
-	if !ok {
-		return nil, fmt.Errorf("transit key %q: version %s not found", keyName, version)
+		return nil, err
 	}
 	pemKey, ok := versionData["public_key"].(string)
 	if !ok || pemKey == "" {
-		return nil, fmt.Errorf("transit key %q: no public key in version %s", keyName, version)
+		return nil, fmt.Errorf("transit key %q: no public key in its latest version", keyName)
 	}
 
 	block, _ := pem.Decode([]byte(pemKey))
@@ -77,7 +86,7 @@ func (s *TransitAccessor) PublicKey(keyName string) (*ecdsa.PublicKey, error) {
 // 7518 §3.4) — Vault's "jws" marshaling mode produces exactly that layout,
 // so the result can be used as a JWS signature value with no reformatting.
 func (s *TransitAccessor) Sign(keyName string, message []byte) ([]byte, error) {
-	client, err := IssuerClient()
+	client, err := ServiceClient()
 	if err != nil {
 		return nil, err
 	}
@@ -111,6 +120,39 @@ func (s *TransitAccessor) Sign(keyName string, message []byte) ([]byte, error) {
 }
 
 // Private -------------------------------------------------------------------------------------------------------------
+
+// latestVersion reads keyName's current version from Vault's transit
+// engine.
+func (s *TransitAccessor) latestVersion(keyName string) (map[string]any, error) {
+	client, err := ServiceClient()
+	if err != nil {
+		return nil, err
+	}
+
+	secret, err := client.Logical().Read("transit/keys/" + keyName)
+	if err != nil {
+		return nil, fmt.Errorf("read transit key %q: %w", keyName, err)
+	}
+	if secret == nil {
+		return nil, fmt.Errorf("transit key %q not found", keyName)
+	}
+
+	version, err := latestKeyVersion(secret.Data)
+	if err != nil {
+		return nil, fmt.Errorf("transit key %q: %w", keyName, err)
+	}
+	versions, ok := secret.Data["keys"].(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("transit key %q: no key versions", keyName)
+	}
+	versionData, ok := versions[version].(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("transit key %q: version %s not found", keyName, version)
+	}
+	return versionData, nil
+}
+
+// Functions -----------------------------------------------------------------------------------------------------------
 
 // latestKeyVersion extracts "latest_version" from a transit/keys/<name>
 // read response, tolerating either JSON number representation the Vault

@@ -42,7 +42,7 @@ func handleRequest(v *Verifier) http.HandlerFunc {
 			writeError(w, err)
 			return
 		}
-		requestUrl, err := request.Request.ToRequestUrl()
+		requestUrl, err := v.RequestUrl(request.Request)
 		if err != nil {
 			writeError(w, err)
 			return

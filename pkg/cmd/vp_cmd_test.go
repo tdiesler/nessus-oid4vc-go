@@ -87,7 +87,8 @@ type testVerifier struct {
 	credentials chan map[string]*oid4vp.VerifiedCredential
 }
 
-// startTestVerifier starts a verifier service trusting the test issuer,
+// startTestVerifier starts a verifier service signing its requests with
+// the check-in desk's Vault Transit key and trusting the test issuer,
 // requesting alice's natural_person names (dc+sd-jwt) and email
 // (jwt_vc_json), and answering a verified presentation with a
 // pre-authorized natural_person_jwt offer for its subject, created through
@@ -104,7 +105,11 @@ func startTestVerifier(t *testing.T) *testVerifier {
 		protocol.NewCredentialQuery("passport_jwt", protocol.FormatJwtVcJson).WithTypeValues([]string{"NaturalPerson"}).
 			WithClaims(protocol.NewClaimsQuery("credentialSubject", "email")),
 	)
-	verifier, err := oid4vp.NewVerifier(server.URL+"/checkin/response", query)
+	signer, err := vault.NewTransitSigner("oid4vc-checkin")
+	require.NoError(t, err)
+	chain, err := vault.NewTransitAccessor().CertificateChain("oid4vc-checkin")
+	require.NoError(t, err)
+	verifier, err := oid4vp.NewVerifier(server.URL+"/checkin/response", query, signer, chain)
 	require.NoError(t, err)
 	verifier.WithTrustedIssuer(testIssuer.Issuer, testIssuer.BaseURL+"/jwks.json")
 

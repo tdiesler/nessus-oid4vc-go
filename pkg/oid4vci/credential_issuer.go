@@ -54,7 +54,7 @@ type CredentialIssuer struct {
 	sessions   *SessionStore
 	nonces     *NonceStore
 	offers     *OfferStore
-	signer     *TransitSigner
+	signer     *vault.TransitSigner
 	listener   net.Listener
 	httpServer *http.Server
 }
@@ -81,7 +81,7 @@ func NewCredentialIssuer(baseUrl, bindAddr string) (*CredentialIssuer, error) {
 	}
 
 	// Sign id_tokens via Vault transit.
-	signer, err := NewTransitSigner("oid4vc-issuer")
+	signer, err := vault.NewTransitSigner("oid4vc-issuer")
 	if err != nil {
 		return nil, err
 	}

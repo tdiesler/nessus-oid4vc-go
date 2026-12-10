@@ -4,7 +4,7 @@
 // issuer/issuanceDate/credentialSubject.id properties represented only via
 // the standard iss/nbf/sub claims rather than duplicated inside "vc", per
 // that section's own encoding guidance. Signing goes through a
-// jose.SigningKey, so a jose.OpaqueSigner such as oid4vci.TransitSigner
+// jose.SigningKey, so a jose.OpaqueSigner such as vault.TransitSigner
 // plugs in without this package ever touching a private key.
 package jwtvc
 

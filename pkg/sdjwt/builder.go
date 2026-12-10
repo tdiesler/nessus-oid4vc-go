@@ -2,7 +2,7 @@
 // an issuer-signed JWT naming selectively-disclosable claims only by their
 // digest, each paired with a disclosure the holder chooses whether to
 // reveal to a verifier. Signing goes through a jose.SigningKey, so a
-// jose.OpaqueSigner such as oid4vci.TransitSigner plugs in without this
+// jose.OpaqueSigner such as vault.TransitSigner plugs in without this
 // package ever touching a private key.
 package sdjwt
 

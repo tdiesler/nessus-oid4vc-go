@@ -4,16 +4,20 @@ import (
 	"bytes"
 	"crypto"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
+	co "github.com/tdiesler/nessus-oid4vc-go/pkg/common"
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/dcql"
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/protocol"
 )
@@ -21,21 +25,23 @@ import (
 // PresentationSummary =================================================================================================
 
 // PresentationSummary is what Wallet.Present did: the Verifier (its
-// Client Identifier) and the DcqlQuery it asked to satisfy, the Presented
+// Client Identifier), the VerifierName its certificate names, and the
+// DcqlQuery it asked to satisfy, the Presented
 // credentials by credential query, in query id order, the credential Offer
 // the verifier answered with, if any, and whether a boarding gate verifier
 // decided to Board.
 type PresentationSummary struct {
-	Verifier  string
-	DcqlQuery *protocol.DcqlQuery
-	Presented []PresentedCredential
-	Offer     *protocol.CredentialOfferURI
-	Board     bool
+	Verifier     string
+	VerifierName string
+	DcqlQuery    *protocol.DcqlQuery
+	Presented    []PresentedCredential
+	Offer        *protocol.CredentialOfferURI
+	Board        bool
 }
 
 // NewPresentationSummary constructs a PresentationSummary.
-func NewPresentationSummary(verifier string, query *protocol.DcqlQuery, presented []PresentedCredential) *PresentationSummary {
-	return &PresentationSummary{Verifier: verifier, DcqlQuery: query, Presented: presented}
+func NewPresentationSummary(verifier, verifierName string, query *protocol.DcqlQuery, presented []PresentedCredential) *PresentationSummary {
+	return &PresentationSummary{Verifier: verifier, VerifierName: verifierName, DcqlQuery: query, Presented: presented}
 }
 
 // PresentedCredential =================================================================================================
@@ -144,6 +150,22 @@ func holderKeyFor(credential *dcql.Credential, keys []jose.JSONWebKey) (jose.JSO
 	return jose.JSONWebKey{}, fmt.Errorf("no holder key matches the credential's cnf key")
 }
 
+// loadVerifierTrustAnchors loads the certificate authorities whose
+// certificates the wallet accepts presentation requests from: the PEM
+// certificates in this project's .config/verifier-ca.pem.
+func loadVerifierTrustAnchors() (*x509.CertPool, error) {
+	path := filepath.Join(co.HomeDir(), ".config", "verifier-ca.pem")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("load verifier trust anchors: %w", err)
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(data) {
+		return nil, fmt.Errorf("load verifier trust anchors: no certificate in %s", path)
+	}
+	return roots, nil
+}
+
 // postPresentationResponse POSTs response to responseUri with Response
 // Mode direct_post, returning the Verifier's answer.
 func postPresentationResponse(responseUri string, response *protocol.PresentationResponse) (*protocol.DirectPostResponse, error) {
@@ -209,4 +231,49 @@ func signHolderJWT(holderKey jose.JSONWebKey, typ string, claims any) (string, e
 		return "", fmt.Errorf("sign holder JWT: %w", err)
 	}
 	return signed, nil
+}
+
+// verifyPresentationRequest verifies the openid4vp:// request requestUrl
+// (OpenID4VP 1.0 §5, §5.9.3): its Request Object must be typed as one and
+// signed with the key of the leaf certificate in its x5c header, whose
+// chain leads to one of roots; its client_id must be that leaf's
+// x509_hash, identical to the URL's. Returns the request — the Request
+// Object's parameters only — and the verifier's leaf certificate.
+func verifyPresentationRequest(requestUrl string, roots *x509.CertPool) (*protocol.PresentationRequest, *x509.Certificate, error) {
+	clientId, requestObject, err := protocol.ParsePresentationRequestUrl(requestUrl)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	// Verify the signature with the certificate chain's trusted leaf
+	jws, err := jose.ParseSigned(requestObject, []jose.SignatureAlgorithm{jose.ES256})
+	if err != nil {
+		return nil, nil, fmt.Errorf("presentation request: parse request object: %w", err)
+	}
+	header := jws.Signatures[0].Protected
+	if typ, _ := header.ExtraHeaders[jose.HeaderType].(string); typ != protocol.RequestObjectType {
+		return nil, nil, fmt.Errorf("presentation request: request object typ %q isn't %q", typ, protocol.RequestObjectType)
+	}
+	chains, err := header.Certificates(x509.VerifyOptions{Roots: roots, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}})
+	if err != nil {
+		return nil, nil, fmt.Errorf("presentation request: untrusted verifier certificate: %w", err)
+	}
+	leaf := chains[0][0]
+	payload, err := jws.Verify(leaf.PublicKey)
+	if err != nil {
+		return nil, nil, fmt.Errorf("presentation request: request object signature: %w", err)
+	}
+
+	// Bind the request to the certificate it's signed with
+	request, err := protocol.ParsePresentationRequestObject(payload)
+	if err != nil {
+		return nil, nil, err
+	}
+	if request.ClientId != clientId {
+		return nil, nil, fmt.Errorf("presentation request: request object client_id %q isn't the request's %q", request.ClientId, clientId)
+	}
+	if want := protocol.X509HashClientId(leaf); request.ClientId != want {
+		return nil, nil, fmt.Errorf("presentation request: client_id %q isn't the verifier certificate's %q", request.ClientId, want)
+	}
+	return request, leaf, nil
 }

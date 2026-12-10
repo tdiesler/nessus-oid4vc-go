@@ -1,6 +1,9 @@
 package protocol
 
 import (
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -10,14 +13,22 @@ import (
 // OpenID4VP 1.0 request and response values this project uses.
 const (
 
-	// ClientIdPrefixRedirectUri is the Client Identifier Prefix whose
-	// remainder is the Verifier's response_uri, for unsigned requests
-	// (OpenID4VP 1.0 §5.9.3).
-	ClientIdPrefixRedirectUri = "redirect_uri:"
+	// ClientIdPrefixX509Hash is the Client Identifier Prefix whose
+	// remainder is the base64url SHA-256 hash of the DER-encoded leaf
+	// certificate the Verifier signs its Request Object with (OpenID4VP 1.0
+	// §5.9.3).
+	ClientIdPrefixX509Hash = "x509_hash:"
 
 	// KeyBindingJwtType is the typ header of an SD-JWT Key Binding JWT
 	// (IETF SD-JWT, Key Binding JWT).
 	KeyBindingJwtType = "kb+jwt"
+
+	// RequestObjectAudience is a Request Object's aud with static Wallet
+	// discovery (OpenID4VP 1.0 §5.8).
+	RequestObjectAudience = "https://self-issued.me/v2"
+
+	// RequestObjectType is a Request Object's typ header (OpenID4VP 1.0 §5).
+	RequestObjectType = "oauth-authz-req+jwt"
 
 	// PresentationRequestScheme is the URI scheme of an Authorization
 	// Request a Wallet is invoked with (OpenID4VP 1.0).
@@ -31,28 +42,30 @@ const (
 	ResponseTypeVpToken = "vp_token"
 )
 
-// PresentationRequest =================================================================================================
+// PresentationRequest ====================================================================================================
 
 // PresentationRequest is an OpenID4VP Authorization Request (OpenID4VP 1.0
-// §5) passed by value: a DCQL query for the presentations a Verifier
-// requests, the nonce and state binding the response to it, and — with
-// Response Mode direct_post — the response_uri the Wallet POSTs it to.
+// §5), the claims of the signed Request Object it travels as: a DCQL query
+// for the presentations a Verifier requests, the nonce and state binding
+// the response to it, and — with Response Mode direct_post — the
+// response_uri the Wallet POSTs it to.
 type PresentationRequest struct {
-	ClientId     string
-	ResponseType string
-	ResponseMode string
-	ResponseUri  string
-	Nonce        string
-	State        string
-	DcqlQuery    *DcqlQuery
+	Audience     string     `json:"aud"`
+	ClientId     string     `json:"client_id"`
+	ResponseType string     `json:"response_type"`
+	ResponseMode string     `json:"response_mode"`
+	ResponseUri  string     `json:"response_uri"`
+	Nonce        string     `json:"nonce"`
+	State        string     `json:"state,omitempty"`
+	DcqlQuery    *DcqlQuery `json:"dcql_query"`
 }
 
 // NewPresentationRequest constructs a direct_post PresentationRequest for
-// query, identifying the Verifier by the redirect_uri Client Identifier
-// Prefix and responseUri.
-func NewPresentationRequest(responseUri, nonce, state string, query *DcqlQuery) *PresentationRequest {
+// query from the Verifier clientId, answered at responseUri.
+func NewPresentationRequest(clientId, responseUri, nonce, state string, query *DcqlQuery) *PresentationRequest {
 	return &PresentationRequest{
-		ClientId:     ClientIdPrefixRedirectUri + responseUri,
+		Audience:     RequestObjectAudience,
+		ClientId:     clientId,
 		ResponseType: ResponseTypeVpToken,
 		ResponseMode: ResponseModeDirectPost,
 		ResponseUri:  responseUri,
@@ -62,22 +75,38 @@ func NewPresentationRequest(responseUri, nonce, state string, query *DcqlQuery) 
 	}
 }
 
-// ToRequestUrl renders req as the openid4vp:// URI a Wallet is invoked
-// with, its parameters passed by value, dcql_query as JSON.
-func (req *PresentationRequest) ToRequestUrl() (string, error) {
-	query, err := json.Marshal(req.DcqlQuery)
-	if err != nil {
-		return "", fmt.Errorf("encode dcql_query: %w", err)
-	}
+// ToRequestUrl renders the openid4vp:// URI a Wallet is invoked with,
+// passing requestObject — req, signed — by value next to req's client_id
+// (OpenID4VP 1.0 §5, RFC 9101).
+func (req *PresentationRequest) ToRequestUrl(requestObject string) string {
 	values := url.Values{}
 	values.Set("client_id", req.ClientId)
-	values.Set("response_type", req.ResponseType)
-	values.Set("response_mode", req.ResponseMode)
-	values.Set("response_uri", req.ResponseUri)
-	values.Set("nonce", req.Nonce)
-	setIfNotEmpty(values, "state", req.State)
-	values.Set("dcql_query", string(query))
-	return PresentationRequestScheme + "://?" + values.Encode(), nil
+	values.Set("request", requestObject)
+	return PresentationRequestScheme + "://?" + values.Encode()
+}
+
+// Validate checks req is a request this project answers: the static
+// discovery audience, Response Type vp_token, Response Mode direct_post, a
+// response_uri, a nonce, an x509_hash Client Identifier, and a valid DCQL
+// query.
+func (req *PresentationRequest) Validate() error {
+	switch {
+	case req.Audience != RequestObjectAudience:
+		return fmt.Errorf("presentation request: unsupported aud %q", req.Audience)
+	case req.ResponseType != ResponseTypeVpToken:
+		return fmt.Errorf("presentation request: unsupported response_type %q", req.ResponseType)
+	case req.ResponseMode != ResponseModeDirectPost:
+		return fmt.Errorf("presentation request: unsupported response_mode %q", req.ResponseMode)
+	case req.ResponseUri == "":
+		return fmt.Errorf("presentation request: response_uri is required")
+	case req.Nonce == "":
+		return fmt.Errorf("presentation request: nonce is required")
+	case !strings.HasPrefix(req.ClientId, ClientIdPrefixX509Hash):
+		return fmt.Errorf("presentation request: unsupported client_id %q", req.ClientId)
+	case req.DcqlQuery == nil:
+		return fmt.Errorf("presentation request: dcql_query is required")
+	}
+	return req.DcqlQuery.Validate()
 }
 
 // PresentationResponse ================================================================================================
@@ -188,45 +217,35 @@ func NewVerifiablePresentation(credentials ...string) VerifiablePresentation {
 
 // Functions -----------------------------------------------------------------------------------------------------------
 
-// ParsePresentationRequest parses an openid4vp:// URI into the
-// PresentationRequest it passes by value, requiring Response Type
-// vp_token, Response Mode direct_post, a nonce, a valid DCQL query, and a
-// redirect_uri Client Identifier naming the response_uri.
-func ParsePresentationRequest(requestUrl string) (*PresentationRequest, error) {
-	u, err := url.Parse(requestUrl)
-	if err != nil {
-		return nil, fmt.Errorf("parse presentation request: %w", err)
+// ParsePresentationRequestObject parses a verified Request Object's
+// payload into the PresentationRequest it carries, which must Validate.
+func ParsePresentationRequestObject(payload []byte) (*PresentationRequest, error) {
+	var req PresentationRequest
+	if err := json.Unmarshal(payload, &req); err != nil {
+		return nil, fmt.Errorf("presentation request: decode request object: %w", err)
 	}
-	if u.Scheme != PresentationRequestScheme {
-		return nil, fmt.Errorf("parse presentation request: unsupported scheme %q", u.Scheme)
-	}
-	q := u.Query()
-
-	req := &PresentationRequest{
-		ClientId:     q.Get("client_id"),
-		ResponseType: q.Get("response_type"),
-		ResponseMode: q.Get("response_mode"),
-		ResponseUri:  q.Get("response_uri"),
-		Nonce:        q.Get("nonce"),
-		State:        q.Get("state"),
-	}
-	switch {
-	case req.ResponseType != ResponseTypeVpToken:
-		return nil, fmt.Errorf("parse presentation request: unsupported response_type %q", req.ResponseType)
-	case req.ResponseMode != ResponseModeDirectPost:
-		return nil, fmt.Errorf("parse presentation request: unsupported response_mode %q", req.ResponseMode)
-	case req.Nonce == "":
-		return nil, fmt.Errorf("parse presentation request: nonce is required")
-	case !strings.HasPrefix(req.ClientId, ClientIdPrefixRedirectUri):
-		return nil, fmt.Errorf("parse presentation request: unsupported client_id %q", req.ClientId)
-	case req.ResponseUri == "" || req.ClientId != ClientIdPrefixRedirectUri+req.ResponseUri:
-		return nil, fmt.Errorf("parse presentation request: client_id doesn't name response_uri %q", req.ResponseUri)
-	}
-
-	if req.DcqlQuery, err = ParseDcqlQuery([]byte(q.Get("dcql_query"))); err != nil {
+	if err := req.Validate(); err != nil {
 		return nil, err
 	}
-	return req, nil
+	return &req, nil
+}
+
+// ParsePresentationRequestUrl parses an openid4vp:// URI into its
+// client_id and the Request Object it passes by value, both required.
+func ParsePresentationRequestUrl(requestUrl string) (clientId, requestObject string, err error) {
+	u, err := url.Parse(requestUrl)
+	if err != nil {
+		return "", "", fmt.Errorf("parse presentation request: %w", err)
+	}
+	if u.Scheme != PresentationRequestScheme {
+		return "", "", fmt.Errorf("parse presentation request: unsupported scheme %q", u.Scheme)
+	}
+	q := u.Query()
+	clientId, requestObject = q.Get("client_id"), q.Get("request")
+	if clientId == "" || requestObject == "" {
+		return "", "", fmt.Errorf("parse presentation request: client_id and request are required")
+	}
+	return clientId, requestObject, nil
 }
 
 // ParsePresentationResponse parses direct_post form parameters into the
@@ -241,4 +260,11 @@ func ParsePresentationResponse(values url.Values) (*PresentationResponse, error)
 		return nil, fmt.Errorf("decode vp_token: %w", err)
 	}
 	return NewPresentationResponse(vpToken, values.Get("state")), nil
+}
+
+// X509HashClientId returns the x509_hash Client Identifier of the Verifier
+// whose leaf certificate is leaf (OpenID4VP 1.0 §5.9.3).
+func X509HashClientId(leaf *x509.Certificate) string {
+	sum := sha256.Sum256(leaf.Raw)
+	return ClientIdPrefixX509Hash + base64.RawURLEncoding.EncodeToString(sum[:])
 }

@@ -1,6 +1,15 @@
 {{- with .Values.deployments.gate }}
 ---
 
+# Gate ServiceAccount: the identity the gate logs in to Vault with
+# (Kubernetes auth method)
+#
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: oid4vc-gate
+---
+
 # Gate Deployment: the airport demo's boarding gate service — a verifier
 # wallets present their boarding pass and passport to, deciding whether
 # the passenger boards
@@ -23,12 +32,17 @@ spec:
         app.kubernetes.io/managed-by: Helm
         app.kubernetes.io/release: {{ $.Release.Name }}
     spec:
+      serviceAccountName: oid4vc-gate
       containers:
         - name: oid4vc-gate
           image: {{ .image }}:{{ .version }}
           imagePullPolicy: {{ .pullPolicy }}
           args: [ "gate", "run" ]
           env:
+            - name: VAULT_ADDR
+              value: "http://vault:8200"
+            - name: NESSUS_OID4VC_VAULT_KUBERNETESROLE
+              value: "gate"
             - name: NESSUS_OID4VC_GATE_ADDR
               value: {{ .publicUrl | quote }}
             - name: NESSUS_OID4VC_GATE_BIND

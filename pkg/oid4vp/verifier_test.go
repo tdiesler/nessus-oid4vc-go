@@ -18,6 +18,24 @@ import (
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/sdjwt"
 )
 
+// TestNewVerifier checks a Verifier's Client Identifier is its leaf
+// certificate's x509_hash, and that a certificate chain whose leaf
+// doesn't certify the signer's key is refused.
+func TestNewVerifier(t *testing.T) {
+	query := protocol.NewDcqlQuery(protocol.NewCredentialQuery("passport", protocol.FormatDcSdJwt))
+	signer, chain, err := NewTestCertificateChain("verifier.test")
+	require.NoError(t, err)
+	verifier, err := NewVerifier("https://verifier.test/r", query, signer, chain)
+	require.NoError(t, err)
+	require.Equal(t, protocol.X509HashClientId(chain[0]), verifier.ClientId())
+	require.True(t, strings.HasPrefix(verifier.ClientId(), protocol.ClientIdPrefixX509Hash))
+
+	otherSigner, _, err := NewTestCertificateChain("other.test")
+	require.NoError(t, err)
+	_, err = NewVerifier("https://verifier.test/r", query, otherSigner, chain)
+	require.ErrorContains(t, err, "doesn't certify the signer's key")
+}
+
 // TestVerifyResponse checks presentation verification end to end, without
 // Vault: an SD-JWT VC with a key binding JWT and a jwt_vc_json VP JWT,
 // both bound to the holder key, the request's nonce, and the verifier's
@@ -73,7 +91,7 @@ func TestVerifyResponseRejections(t *testing.T) {
 		{name: "foreign holder key", presentation: map[string]string{"passport": f.sdPresentation(t, f.sdCredential, foreign, f.request.ClientId, f.request.Nonce, time.Now()), "passport_jwt": jwtOk}, wantError: "isn't signed with the credential's holder key"},
 		{name: "foreign holder key jwt", presentation: map[string]string{"passport": sdOk, "passport_jwt": f.vpPresentation(t, f.jwtCredential, foreign, f.request.ClientId, f.request.Nonce)}, wantError: "isn't signed with the credential's holder key"},
 		{name: "wrong nonce", presentation: map[string]string{"passport": f.sdPresentation(t, f.sdCredential, f.holderKey, f.request.ClientId, "other-nonce", time.Now()), "passport_jwt": jwtOk}, wantError: "nonce doesn't match"},
-		{name: "wrong audience", presentation: map[string]string{"passport": sdOk, "passport_jwt": f.vpPresentation(t, f.jwtCredential, f.holderKey, "redirect_uri:https://other.test", f.request.Nonce)}, wantError: "holder binding is for audience"},
+		{name: "wrong audience", presentation: map[string]string{"passport": sdOk, "passport_jwt": f.vpPresentation(t, f.jwtCredential, f.holderKey, "x509_hash:other", f.request.Nonce)}, wantError: "holder binding is for audience"},
 		{name: "stale key binding", presentation: map[string]string{"passport": f.sdPresentation(t, f.sdCredential, f.holderKey, f.request.ClientId, f.request.Nonce, time.Now().Add(-time.Hour)), "passport_jwt": jwtOk}, wantError: "iat is out of range"},
 		{name: "untrusted issuer", presentation: map[string]string{"passport": f.sdPresentationOf(t, untrustedCredential, f.holderKey, f.request.ClientId, f.request.Nonce), "passport_jwt": jwtOk}, wantError: `untrusted issuer "https://untrusted.test"`},
 	} {
@@ -112,7 +130,9 @@ func newFixture(t *testing.T) *fixture {
 		protocol.NewCredentialQuery("passport_jwt", protocol.FormatJwtVcJson).WithTypeValues([]string{"NaturalPerson"}).
 			WithClaims(protocol.NewClaimsQuery("credentialSubject", "familyName")),
 	)
-	verifier, err := NewVerifier("https://verifier.test/checkin/response", query)
+	signer, chain, err := NewTestCertificateChain("verifier.test")
+	require.NoError(t, err)
+	verifier, err := NewVerifier("https://verifier.test/checkin/response", query, signer, chain)
 	require.NoError(t, err)
 	verifier.WithTrustedIssuer(issuer.id, issuer.jwksUri)
 	return &fixture{
@@ -122,7 +142,7 @@ func newFixture(t *testing.T) *fixture {
 		sdCredential:     issuer.sdJwt(t, holderKey),
 		jwtCredential:    issuer.jwtVc(t, holderKey),
 		ticketCredential: issuer.ticket(t, holderKey),
-		request:          protocol.NewPresentationRequest(verifier.ResponseUri, "request-nonce", "request-state", query),
+		request:          protocol.NewPresentationRequest(verifier.ClientId(), verifier.ResponseUri, "request-nonce", "request-state", query),
 	}
 }
 
