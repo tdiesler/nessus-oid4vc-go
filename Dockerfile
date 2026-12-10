@@ -1,6 +1,6 @@
 # The oid4vc binary with this project's config/: running the vault issuer
-# by default (oid4vc server run), or the check-in service (oid4vc checkin
-# run).
+# by default (oid4vc server run), the check-in service (oid4vc checkin
+# run), or the boarding gate service (oid4vc gate run).
 
 FROM golang:1.27 AS build
 WORKDIR /src

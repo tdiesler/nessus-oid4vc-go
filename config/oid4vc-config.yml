@@ -22,6 +22,15 @@ Checkin:
   DcqlQuery: checkin-query.json
   VaultUser: max
 
+# The boarding gate service, as reached from the desktop; its deployment
+# overrides the cluster-internal addresses (helm/templates/gate.yml).
+# Check-in assigns boarding passes this gate.
+Gate:
+  Addr: http://localhost:30920
+  IssuerUrl: http://localhost:30900
+  DcqlQuery: gate-query.json
+  Name: B7
+
 CredentialConfigurations:
   - Id: natural_person_sd
     Format: dc+sd-jwt

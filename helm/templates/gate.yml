@@ -1,0 +1,56 @@
+{{- with .Values.deployments.gate }}
+---
+
+# Gate Deployment: the airport demo's boarding gate service — a verifier
+# wallets present their boarding pass and passport to, deciding whether
+# the passenger boards
+#
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: oid4vc-gate
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: oid4vc-gate
+  template:
+    metadata:
+      annotations:
+        revision: "{{ $.Release.Revision }}"
+      labels:
+        app.kubernetes.io/name: oid4vc-gate
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/release: {{ $.Release.Name }}
+    spec:
+      containers:
+        - name: oid4vc-gate
+          image: {{ .image }}:{{ .version }}
+          imagePullPolicy: {{ .pullPolicy }}
+          args: [ "gate", "run" ]
+          env:
+            - name: NESSUS_OID4VC_GATE_ADDR
+              value: {{ .publicUrl | quote }}
+            - name: NESSUS_OID4VC_GATE_BIND
+              value: "0.0.0.0:9020"
+            - name: NESSUS_OID4VC_GATE_ISSUERURL
+              value: "http://oid4vc-issuer:9000"
+          ports:
+            - containerPort: 9020
+---
+
+# Gate Service
+#
+apiVersion: v1
+kind: Service
+metadata:
+  name: oid4vc-gate
+spec:
+  type: NodePort
+  ports:
+    - port: 9020
+      nodePort: {{ .nodePort }}
+  selector:
+    app.kubernetes.io/name: oid4vc-gate
+---
+{{- end }}

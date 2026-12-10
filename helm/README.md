@@ -5,7 +5,7 @@ This chart deploys the project into a local
 
 - `nessus-infra` (`values-infra.yaml`): Postgres, Keycloak, and Vault
 - `nessus-services` (`values-services.yaml`): the vault issuer and the
-  airport demo's check-in service
+  airport demo's check-in and boarding gate services
 
 Deploy them in this order — the services need an initialized Vault, and
 `scripts/vault-setup` needs the deployed services:
@@ -96,8 +96,8 @@ helm upgrade --kube-context=rancher-desktop --install nessus-services ./helm -f 
 ```
 
 Until `scripts/vault-setup` has run, the issuer can't start — it needs its
-Transit key and Kubernetes auth role — and the check-in service waits on
-the issuer, so both restart until then; `scripts/vault-setup` restarts the
+Transit key and Kubernetes auth role — and the check-in and gate services
+wait on the issuer, so they restart until then; `scripts/vault-setup` restarts the
 issuer itself once Vault is set up.
 
 ## Services
@@ -109,11 +109,13 @@ issuer itself once Vault is set up.
 | Vault      | `vault:8200`    | `localhost:30820` |
 | Issuer     | `oid4vc-issuer:9000` | `localhost:30900` |
 | Check-in   | `oid4vc-checkin:9010` | `localhost:30910` |
+| Gate       | `oid4vc-gate:9020` | `localhost:30920` |
 
 Keycloak UI: http://localhost:30800
 Vault UI/API: http://localhost:30820
 Issuer metadata: http://localhost:30900/.well-known/openid-credential-issuer
 Check-in (wallets present here): http://localhost:30910/checkin
+Gate (wallets present here): http://localhost:30920/gate
 
 The issuer's public URL — its identifier in issued credentials, and the
 base of its endpoints, including the verifier's — is `issuer.publicUrl` in
@@ -121,7 +123,9 @@ base of its endpoints, including the verifier's — is `issuer.publicUrl` in
 through Vault's Kubernetes auth method, which `scripts/vault-setup`
 configures; it only becomes ready once Vault is initialized and set up.
 The check-in service likewise logs in as itself, its service account
-belonging to the `checkin-desk` entity, a member of `checkin-staff`.
+belonging to the `checkin-desk` entity, a member of `checkin-staff`. The
+gate service doesn't use Vault: it only verifies credentials against the
+issuer's keys.
 
 ## Setup
 

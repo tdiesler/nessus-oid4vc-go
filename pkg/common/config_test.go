@@ -17,7 +17,8 @@ func TestAppConfigLoading(t *testing.T) {
 	require.Equal(t, "http://127.0.0.1:9000", cfg.Oid4vciAddr)
 	require.Equal(t, map[string]string{"checkin": "postgres://localhost:30543/checkin?sslmode=disable"}, cfg.Databases)
 	require.Equal(t, NewCheckinConfig("http://localhost:30910", "", "http://localhost:30900",
-		"postgres://localhost:30543/checkin?sslmode=disable", "checkin-query.json", "max", ""), cfg.Checkin)
+		"postgres://localhost:30543/checkin?sslmode=disable", "checkin-query.json", "max", "").WithGate("B7"), cfg.Checkin)
+	require.Equal(t, NewGateConfig("http://localhost:30920", "", "http://localhost:30900", "gate-query.json", "B7"), cfg.Gate)
 
 	claims := []string{"id", "email", "firstName", "familyName"}
 	ticketClaims := []string{"ticketRef", "passengerName", "flightNumber", "route", "departureDateTime"}

@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
@@ -31,9 +30,6 @@ const (
 	// request.
 	requestPath = "/checkin"
 )
-
-// gates are the gates boarding passes are assigned.
-var gates = []string{"A4", "B7", "B12", "C3"}
 
 // Service =============================================================================================================
 
@@ -58,8 +54,8 @@ type Service struct {
 // DCQL query, trusts the issuer at cfg.IssuerUrl — its identifier from its
 // metadata, its keys from its JWKS — and binds its listener.
 func NewService(cfg co.CheckinConfig) (*Service, error) {
-	if cfg.Addr == "" || cfg.IssuerUrl == "" || cfg.DbUrl == "" || cfg.DcqlQuery == "" {
-		return nil, fmt.Errorf("checkin: addr, issuer url, db url, and dcql query are required")
+	if cfg.Addr == "" || cfg.IssuerUrl == "" || cfg.DbUrl == "" || cfg.DcqlQuery == "" || cfg.Gate == "" {
+		return nil, fmt.Errorf("checkin: addr, issuer url, db url, dcql query, and gate are required")
 	}
 	if cfg.VaultKubernetesRole == "" && cfg.VaultUser == "" {
 		return nil, fmt.Errorf("checkin: a vault kubernetes role or vault user is required")
@@ -136,33 +132,33 @@ func (s *Service) Start() error {
 
 // checkIn checks in the passenger whose ticket and passport credentials
 // verified: the ticket must name the passport holder; a boarding pass for
-// the ticket's flight, with a seat, boarding group, and gate, is recorded
-// and offered pre-authorized to the passport's subject, in the ticket's
-// format. Returns the offer's link, the wallet's redirect_uri.
-func (s *Service) checkIn(credentials map[string]*oid4vp.VerifiedCredential) (string, error) {
-	ticket, passport := presented(credentials, "ticket"), presented(credentials, "passport")
+// the ticket's flight, with a seat, boarding group, and s's gate, is
+// recorded and offered pre-authorized to the passport's subject, in the
+// ticket's format. Answers with the offer's link as redirect_uri.
+func (s *Service) checkIn(credentials map[string]*oid4vp.VerifiedCredential) (*protocol.DirectPostResponse, error) {
+	ticket, passport := oid4vp.Presented(credentials, "ticket"), oid4vp.Presented(credentials, "passport")
 	if ticket == nil || passport == nil {
-		return "", protocol.NewErrorResponse(protocol.ErrorInvalidRequest, "check-in requires an airline ticket and a passport")
+		return nil, protocol.NewErrorResponse(protocol.ErrorInvalidRequest, "check-in requires an airline ticket and a passport")
 	}
 
 	// The ticket must be the passport holder's
-	ticketClaims, passportClaims := subjectClaims(ticket), subjectClaims(passport)
+	ticketClaims, passportClaims := ticket.SubjectClaims(), passport.SubjectClaims()
 	passengerName := fmt.Sprintf("%v %v", passportClaims["firstName"], passportClaims["familyName"])
 	if ticket.Subject != passport.Subject || ticketClaims["passengerName"] != passengerName {
-		return "", protocol.NewErrorResponse(protocol.ErrorAccessDenied, "the ticket isn't for the passport holder")
+		return nil, protocol.NewErrorResponse(protocol.ErrorAccessDenied, "the ticket isn't for the passport holder")
 	}
 
 	// Record the boarding pass, as the check-in desk
 	vaultToken, err := s.login()
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	boardingPass, err := newAssignedBoardingPass(passport.Subject, passengerName, ticketClaims)
+	boardingPass, err := newAssignedBoardingPass(passport.Subject, passengerName, s.cfg.Gate, ticketClaims)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if err := s.record(vaultToken, boardingPass); err != nil {
-		return "", err
+		return nil, err
 	}
 	co.InfoF("Checked in %q for flight %s: seat %s, group %s, gate %s",
 		boardingPass.Passenger, boardingPass.FlightNumber, boardingPass.Seat, boardingPass.BoardingGroup, boardingPass.Gate)
@@ -177,9 +173,9 @@ func (s *Service) checkIn(credentials map[string]*oid4vp.VerifiedCredential) (st
 	offerRequest.WithVaultToken(vaultToken.Token)
 	offer, err := offerRequest.Fetch[protocol.CredentialOfferURI](http.DefaultClient)
 	if err != nil {
-		return "", fmt.Errorf("checkin: offer boarding pass: %w", err)
+		return nil, fmt.Errorf("checkin: offer boarding pass: %w", err)
 	}
-	return offer.OfferLink(), nil
+	return protocol.NewDirectPostResponse(offer.OfferLink()), nil
 }
 
 // login returns s's Vault token, logging in — through its Kubernetes auth
@@ -279,18 +275,14 @@ func NewBoardingPass(passenger, boardingRef, passengerName, flightNumber, seat, 
 // Functions -----------------------------------------------------------------------------------------------------------
 
 // newAssignedBoardingPass assigns passenger a boarding pass for the flight
-// ticketClaims name: a random reference, seat, and gate, the boarding group
-// following the seat's row.
-func newAssignedBoardingPass(passenger, passengerName string, ticketClaims map[string]any) (BoardingPass, error) {
+// ticketClaims name, boarding at gate: a random reference and seat, the
+// boarding group following the seat's row.
+func newAssignedBoardingPass(passenger, passengerName, gate string, ticketClaims map[string]any) (BoardingPass, error) {
 	row, err := rand.Int(rand.Reader, big.NewInt(30))
 	if err != nil {
 		return BoardingPass{}, err
 	}
 	letter, err := rand.Int(rand.Reader, big.NewInt(6))
-	if err != nil {
-		return BoardingPass{}, err
-	}
-	gate, err := rand.Int(rand.Reader, big.NewInt(int64(len(gates))))
 	if err != nil {
 		return BoardingPass{}, err
 	}
@@ -304,26 +296,6 @@ func newAssignedBoardingPass(passenger, passengerName string, ticketClaims map[s
 		fmt.Sprint(ticketClaims["flightNumber"]),
 		fmt.Sprintf("%d%c", seatRow, 'A'+letter.Int64()),
 		fmt.Sprint((seatRow-1)/10+1),
-		gates[gate.Int64()],
+		gate,
 		fmt.Sprint(ticketClaims["departureDateTime"])), nil
-}
-
-// presented returns the verified credential answering the credential query
-// named prefix + "_sd" or prefix + "_jwt", or nil.
-func presented(credentials map[string]*oid4vp.VerifiedCredential, prefix string) *oid4vp.VerifiedCredential {
-	for id, credential := range credentials {
-		if strings.HasPrefix(id, prefix+"_") {
-			return credential
-		}
-	}
-	return nil
-}
-
-// subjectClaims returns credential's subject claims: an SD-JWT VC's
-// disclosed claims, or a jwt_vc_json credential's credentialSubject.
-func subjectClaims(credential *oid4vp.VerifiedCredential) map[string]any {
-	if subject, ok := credential.Claims["credentialSubject"].(map[string]any); ok {
-		return subject
-	}
-	return credential.Claims
 }

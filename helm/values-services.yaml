@@ -22,3 +22,12 @@ deployments:
     nodePort: 30910
     publicUrl: "http://localhost:30910"
     pullPolicy: IfNotPresent
+
+  # Gate Service (OID4VP verifier, board/deny decision)
+  #
+  gate:
+    image: "nessus/oid4vc-issuer"
+    version: "dev"
+    nodePort: 30920
+    publicUrl: "http://localhost:30920"
+    pullPolicy: IfNotPresent

@@ -362,8 +362,8 @@ func (w *Wallet) Logout() (bool, error) {
 // — bound to the request with the holder key its cnf claim names, POSTed
 // to the request's response_uri. When the verifier answers with a
 // credential offer as its redirect_uri, the offer goes into h's user's
-// wallet, as a received offer does. Returns what it presented, and the
-// received offer, if any.
+// wallet, as a received offer does. Returns what it presented, the
+// received offer, if any, and a boarding gate's decision to board.
 func (w *Wallet) Present(requestUrl string) (*PresentationSummary, error) {
 	requestUrl, err := resolvePresentationRequest(requestUrl)
 	if err != nil {
@@ -416,6 +416,7 @@ func (w *Wallet) Present(requestUrl string) (*PresentationSummary, error) {
 	}
 
 	summary := NewPresentationSummary(request.ClientId, request.DcqlQuery, presented)
+	summary.Board = answer.Board
 
 	// Keep an offer the verifier redirects to
 	if !strings.HasPrefix(answer.RedirectUri, "openid-credential-offer:") {

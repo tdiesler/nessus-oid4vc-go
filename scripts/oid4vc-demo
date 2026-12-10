@@ -35,6 +35,10 @@ export VAULT_ADDR="${VAULT_ADDR:-$(yq -e '.Vault.Addr' "${PROJECT_DIR}/config/oi
 # their ticket and passport.
 CHECKIN_URL="$(yq -e '.deployments.checkin.publicUrl' "${PROJECT_DIR}/helm/values-services.yaml")/checkin"
 
+# The deployed boarding gate's request endpoint, where wallets present
+# their boarding pass and passport.
+GATE_URL="$(yq -e '.deployments.gate.publicUrl' "${PROJECT_DIR}/helm/values-services.yaml")/gate"
+
 VC_FMT="jwt"
 next="1"
 
@@ -94,6 +98,14 @@ do_checkin() {
   echo "  The boarding pass record: checkin.boarding_passes (e.g. in TablePlus)"
 }
 
+do_gate() {
+  echo
+  echo "  Step 1/1: ${HOLDER} presents her boarding pass and passport at the boarding gate"
+  _run_editable "${OID4VC}" vp present \
+    --user="${HOLDER}" \
+    "${GATE_URL}"
+}
+
 do_passport() {
   local credential_identifier="natural_person_${VC_FMT}_0000"
 
@@ -143,6 +155,7 @@ main() {
     echo "  1 - Get a passport credential"
     echo "  2 - Book an airline ticket"
     echo "  3 - Get a boarding pass"
+    echo "  4 - Board at the gate"
     echo "  q - Quit"
     echo
     read -r "choice?  Choose an option [${next}]: "
@@ -154,7 +167,8 @@ main() {
       f) if [[ "${VC_FMT}" == "jwt" ]]; then VC_FMT="sd"; else VC_FMT="jwt"; fi ;;
       1) do_passport && next="2" || true ;;
       2) do_booking && next="3" || true ;;
-      3) do_checkin && next="q" || true ;;
+      3) do_checkin && next="4" || true ;;
+      4) do_gate && next="q" || true ;;
       q) echo; echo "  Bye."; break ;;
       *) echo "  Invalid option." ;;
     esac

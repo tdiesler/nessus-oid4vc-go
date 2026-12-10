@@ -112,14 +112,22 @@ func (resp *PresentationResponse) ToValues() (url.Values, error) {
 
 // DirectPostResponse is the Verifier's JSON response to a successful
 // direct_post (OpenID4VP 1.0 §8.2): optionally, the RedirectUri the Wallet
-// sends the user agent to next.
+// sends the user agent to next. Board is this project's extension, which
+// no spec defines: a boarding gate's decision to let the passenger board.
 type DirectPostResponse struct {
 	RedirectUri string `json:"redirect_uri,omitempty"`
+	Board       bool   `json:"board,omitempty"`
 }
 
 // NewDirectPostResponse constructs a DirectPostResponse.
 func NewDirectPostResponse(redirectUri string) *DirectPostResponse {
 	return &DirectPostResponse{RedirectUri: redirectUri}
+}
+
+// WithBoard sets r's boarding decision. Returns r.
+func (r *DirectPostResponse) WithBoard(board bool) *DirectPostResponse {
+	r.Board = board
+	return r
 }
 
 // KeyBindingClaims ====================================================================================================

@@ -292,7 +292,28 @@ func NewVerifiedCredential(format, issuer, subject string, claims map[string]any
 	return &VerifiedCredential{Format: format, Issuer: issuer, Subject: subject, Claims: claims}
 }
 
+// SubjectClaims returns c's subject claims: an SD-JWT VC's disclosed
+// claims, or a jwt_vc_json credential's credentialSubject.
+func (c *VerifiedCredential) SubjectClaims() map[string]any {
+	if subject, ok := c.Claims["credentialSubject"].(map[string]any); ok {
+		return subject
+	}
+	return c.Claims
+}
+
 // Functions -----------------------------------------------------------------------------------------------------------
+
+// Presented returns, among credentials by credential query id, the one
+// answering the credential query named prefix + "_sd" or prefix + "_jwt",
+// or nil.
+func Presented(credentials map[string]*VerifiedCredential, prefix string) *VerifiedCredential {
+	for id, credential := range credentials {
+		if strings.HasPrefix(id, prefix+"_") {
+			return credential
+		}
+	}
+	return nil
+}
 
 // SdHash returns the sd_hash a Key Binding JWT binds sdJwt with — the
 // issuer-signed JWT and disclosures, ending in "~": the base64url SHA-256

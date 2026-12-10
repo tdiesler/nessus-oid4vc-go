@@ -12,8 +12,8 @@ import (
 
 // VerifiedFunc is what the service embedding a Verifier does with a
 // verified response's credentials, by credential query id: it returns the
-// redirect_uri the wallet is sent to next, or "" for none.
-type VerifiedFunc func(credentials map[string]*VerifiedCredential) (string, error)
+// verifier's answer to the wallet's direct_post.
+type VerifiedFunc func(credentials map[string]*VerifiedCredential) (*protocol.DirectPostResponse, error)
 
 // Functions -----------------------------------------------------------------------------------------------------------
 
@@ -21,7 +21,7 @@ type VerifiedFunc func(credentials map[string]*VerifiedCredential) (string, erro
 // presentation request and redirects the wallet to it — the openid4vp://
 // Authorization Request — and POST at v's response URI's path verifies the
 // wallet's direct_post response, hands the verified credentials to
-// onVerified, and answers with the redirect_uri it returns. Errors
+// onVerified, and answers with the response it returns. Errors
 // reported as a protocol.ErrorResponse are rendered as a JSON error
 // response; any other error is an internal one, logged and reported as a
 // 500 server_error without its details.
@@ -68,12 +68,12 @@ func handleResponse(v *Verifier, onVerified VerifiedFunc) http.HandlerFunc {
 			writeError(w, err)
 			return
 		}
-		redirectUri, err := onVerified(credentials)
+		answer, err := onVerified(credentials)
 		if err != nil {
 			writeError(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, protocol.NewDirectPostResponse(redirectUri))
+		writeJSON(w, http.StatusOK, answer)
 	}
 }
 

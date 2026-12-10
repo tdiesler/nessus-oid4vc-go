@@ -63,10 +63,11 @@ type ScopeConfig struct {
 // of the vault issuer it trusts and issues boarding passes through; the
 // DbUrl of its check-in database (the connection its configured database
 // name resolves to, see AppConfig.Databases); the file, relative to the config
-// directory, holding the DCQL query it requests presentations with; and
-// how it logs in to Vault: as itself through the Kubernetes auth role
+// directory, holding the DCQL query it requests presentations with; how
+// it logs in to Vault: as itself through the Kubernetes auth role
 // VaultKubernetesRole when set, otherwise as the userpass user VaultUser
-// with VaultPassword.
+// with VaultPassword; and the Gate boarding passes are assigned, the
+// boarding gate's (see GateConfig).
 type CheckinConfig struct {
 	Addr          string
 	Bind          string
@@ -77,6 +78,7 @@ type CheckinConfig struct {
 	VaultPassword string
 
 	VaultKubernetesRole string
+	Gate                string
 }
 
 // NewCheckinConfig constructs a CheckinConfig logging in to Vault as the
@@ -85,9 +87,36 @@ func NewCheckinConfig(addr, bind, issuerUrl, dbUrl, dcqlQuery, vaultUser, vaultP
 	return CheckinConfig{Addr: addr, Bind: bind, IssuerUrl: issuerUrl, DbUrl: dbUrl, DcqlQuery: dcqlQuery, VaultUser: vaultUser, VaultPassword: vaultPassword}
 }
 
+// WithGate has c assign boarding passes gate. Returns c.
+func (c CheckinConfig) WithGate(gate string) CheckinConfig {
+	c.Gate = gate
+	return c
+}
+
 // WithVaultKubernetesRole has c log in to Vault through the Kubernetes auth
 // role instead, when non-empty. Returns c.
 func (c CheckinConfig) WithVaultKubernetesRole(role string) CheckinConfig {
 	c.VaultKubernetesRole = role
 	return c
+}
+
+// GateConfig ==========================================================================================================
+
+// GateConfig configures the boarding gate service: its public URL Addr —
+// the base of its request endpoint and of its verifier's response_uri —
+// and the address it listens on, Bind (Addr's host when empty); the
+// IssuerUrl of the vault issuer it trusts; the file, relative to the
+// config directory, holding the DCQL query it requests presentations
+// with; and the gate's Name, which a boarding pass must name.
+type GateConfig struct {
+	Addr      string
+	Bind      string
+	IssuerUrl string
+	DcqlQuery string
+	Name      string
+}
+
+// NewGateConfig constructs a GateConfig.
+func NewGateConfig(addr, bind, issuerUrl, dcqlQuery, name string) GateConfig {
+	return GateConfig{Addr: addr, Bind: bind, IssuerUrl: issuerUrl, DcqlQuery: dcqlQuery, Name: name}
 }

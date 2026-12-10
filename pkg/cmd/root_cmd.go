@@ -39,6 +39,7 @@ func NewRootCmd() *cobra.Command {
 	}
 	cmd.AddCommand(
 		NewCheckinCmd(),
+		NewGateCmd(),
 		NewLoginCmd(),
 		NewLogoutCmd(),
 		NewIssuerCmd(),

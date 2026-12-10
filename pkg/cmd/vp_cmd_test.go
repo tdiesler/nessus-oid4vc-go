@@ -111,16 +111,16 @@ func startTestVerifier(t *testing.T) *testVerifier {
 	maxVaultToken, err := vault.UserpassLogin(co.UserMax, co.UserPassword)
 	require.NoError(t, err)
 	tv := &testVerifier{requestUrl: server.URL + "/checkin", credentials: make(chan map[string]*oid4vp.VerifiedCredential, 1)}
-	require.NoError(t, oid4vp.RegisterHandlers(mux, "/checkin", verifier, func(credentials map[string]*oid4vp.VerifiedCredential) (string, error) {
+	require.NoError(t, oid4vp.RegisterHandlers(mux, "/checkin", verifier, func(credentials map[string]*oid4vp.VerifiedCredential) (*protocol.DirectPostResponse, error) {
 		tv.credentials <- credentials
 		req := co.NewHttpGetRequest(testIssuer.BaseURL + "/protocol/oid4vc/create-credential-offer")
 		req.Params = protocol.NewCreateCredentialOfferRequest("natural_person_jwt", credentials["passport"].Subject).WithPreAuthorized(true).ToValues()
 		req.WithVaultToken(maxVaultToken.Token)
 		offer, err := req.Fetch[protocol.CredentialOfferURI](http.DefaultClient)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
-		return offer.OfferLink(), nil
+		return protocol.NewDirectPostResponse(offer.OfferLink()), nil
 	}))
 	return tv
 }

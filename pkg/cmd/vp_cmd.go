@@ -42,7 +42,8 @@ func NewVpPresentOpts() *VpPresentOpts {
 // the credentials o.User holds with o.Issuer (see holder.Wallet.Present),
 // and prints the DCQL query the verifier asked to satisfy, which credential
 // it presented for each credential query with the claims it disclosed and
-// withheld, and the credential offer the verifier answered with, if any.
+// withheld, the credential offer the verifier answered with, if any, and
+// a boarding gate's decision to board.
 func (o *VpPresentOpts) Run() error {
 	w, err := holder.NewWallet(o.Issuer, o.User)
 	if err != nil {
@@ -103,6 +104,9 @@ func (o *VpPresentOpts) printSummary(summary *holder.PresentationSummary) error 
 
 	if summary.Offer != nil {
 		fmt.Printf("\nReceived credential offer: %s\n", summary.Offer.OfferLink())
+	}
+	if summary.Board {
+		fmt.Println("\nBoarding: accepted")
 	}
 	return nil
 }

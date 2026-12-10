@@ -22,13 +22,15 @@ import (
 
 // PresentationSummary is what Wallet.Present did: the Verifier (its
 // Client Identifier) and the DcqlQuery it asked to satisfy, the Presented
-// credentials by credential query, in query id order, and the credential
-// Offer the verifier answered with, if any.
+// credentials by credential query, in query id order, the credential Offer
+// the verifier answered with, if any, and whether a boarding gate verifier
+// decided to Board.
 type PresentationSummary struct {
 	Verifier  string
 	DcqlQuery *protocol.DcqlQuery
 	Presented []PresentedCredential
 	Offer     *protocol.CredentialOfferURI
+	Board     bool
 }
 
 // NewPresentationSummary constructs a PresentationSummary.

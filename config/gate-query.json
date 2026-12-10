@@ -1,0 +1,37 @@
+{
+  "credentials": [
+    {
+      "id": "boarding_pass_sd",
+      "format": "dc+sd-jwt",
+      "meta": {"vct_values": ["BoardingPass"]},
+      "claims": [{"path": ["passengerName"]}, {"path": ["flightNumber"]}, {"path": ["seat"]}, {"path": ["gate"]}]
+    },
+    {
+      "id": "boarding_pass_jwt",
+      "format": "jwt_vc_json",
+      "meta": {"type_values": [["BoardingPass"]]},
+      "claims": [
+        {"path": ["credentialSubject", "passengerName"]},
+        {"path": ["credentialSubject", "flightNumber"]},
+        {"path": ["credentialSubject", "seat"]},
+        {"path": ["credentialSubject", "gate"]}
+      ]
+    },
+    {
+      "id": "passport_sd",
+      "format": "dc+sd-jwt",
+      "meta": {"vct_values": ["NaturalPerson"]},
+      "claims": [{"path": ["firstName"]}, {"path": ["familyName"]}]
+    },
+    {
+      "id": "passport_jwt",
+      "format": "jwt_vc_json",
+      "meta": {"type_values": [["NaturalPerson"]]},
+      "claims": [{"path": ["credentialSubject", "firstName"]}, {"path": ["credentialSubject", "familyName"]}]
+    }
+  ],
+  "credential_sets": [
+    {"options": [["boarding_pass_sd"], ["boarding_pass_jwt"]]},
+    {"options": [["passport_sd"], ["passport_jwt"]]}
+  ]
+}

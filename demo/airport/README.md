@@ -18,7 +18,8 @@ to let them proceed.
 2. **Check-in** — Passenger presents the Airline Ticket and Passport VCs to the check-in service, which verifies them,
    records a boarding pass in its own database (outside Vault, reached through Vault's database secrets engine), and
    answers with a pre-authorized offer of a Boarding Pass VC (seat, boarding group, gate) issued by the vault issuer
-3. **Boarding Gate** — Passenger presents the Passport and Boarding Pass VCs; the verifier decides board/deny
+3. **Boarding Gate** — Passenger presents the Passport and Boarding Pass VCs to the boarding gate service, which
+   verifies them and decides board/deny: the boarding pass must be the passport holder's, and for this gate
 4. **Board** — Passenger enters the plane
 
 ## Running

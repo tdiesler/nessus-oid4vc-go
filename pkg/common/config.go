@@ -35,6 +35,7 @@ type AppConfig struct {
 	Databases map[string]string
 
 	Checkin CheckinConfig
+	Gate    GateConfig
 }
 
 func NewAppConfig() (*AppConfig, error) {
@@ -92,7 +93,11 @@ func NewAppConfig() (*AppConfig, error) {
 	// The check-in service
 	cfg.Checkin = NewCheckinConfig(v.GetString("Checkin.Addr"), v.GetString("Checkin.Bind"), v.GetString("Checkin.IssuerUrl"),
 		cfg.Databases[v.GetString("Checkin.Database")], v.GetString("Checkin.DcqlQuery"), v.GetString("Checkin.VaultUser"),
-		v.GetString("Checkin.VaultPassword")).WithVaultKubernetesRole(cfg.VaultKubernetesRole)
+		v.GetString("Checkin.VaultPassword")).WithVaultKubernetesRole(cfg.VaultKubernetesRole).WithGate(v.GetString("Gate.Name"))
+
+	// The boarding gate service
+	cfg.Gate = NewGateConfig(v.GetString("Gate.Addr"), v.GetString("Gate.Bind"), v.GetString("Gate.IssuerUrl"),
+		v.GetString("Gate.DcqlQuery"), v.GetString("Gate.Name"))
 	if err := cfg.validateCredentialConfigurations(); err != nil {
 		return nil, err
 	}
