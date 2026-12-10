@@ -14,6 +14,14 @@ const (
 	OfferResponseUriQr = "uri_qr"
 )
 
+// QR code dimensions, in pixels, of Keycloak's create-credential-offer
+// endpoint: the width and height a QR code response type renders at when
+// none is requested, and the largest it accepts.
+const (
+	OfferQrDefaultSize = 200
+	OfferQrMaxSize     = 800
+)
+
 // CreateCredentialOfferRequest ========================================================================================
 
 // CreateCredentialOfferRequest is the query of a request to Keycloak's
@@ -22,13 +30,17 @@ const (
 // TargetUser: carrying a pre-authorized_code grant with PreAuthorized,
 // otherwise an authorization_code grant, and a generated tx_code with
 // TxCode. Type selects the response shape (OfferResponseUri, ...); empty
-// leaves it to the issuer's default.
+// leaves it to the issuer's default. Width and Height size a QR code
+// response type's image, in pixels; zero leaves them to the issuer's
+// default.
 type CreateCredentialOfferRequest struct {
 	CredentialConfigurationId string
 	TargetUser                string
 	PreAuthorized             bool
 	TxCode                    bool
 	Type                      string
+	Width                     int
+	Height                    int
 }
 
 // NewCreateCredentialOfferRequest constructs a CreateCredentialOfferRequest
@@ -48,6 +60,14 @@ func (req *CreateCredentialOfferRequest) WithPreAuthorized(preAuthorized bool) *
 	return req
 }
 
+// WithQrSize sets the width and height of req's QR code image, in pixels.
+// Returns req.
+func (req *CreateCredentialOfferRequest) WithQrSize(width, height int) *CreateCredentialOfferRequest {
+	req.Width = width
+	req.Height = height
+	return req
+}
+
 // WithTxCode sets whether the issuer generates a tx_code for req's offer.
 // Returns req.
 func (req *CreateCredentialOfferRequest) WithTxCode(txCode bool) *CreateCredentialOfferRequest {
@@ -63,7 +83,8 @@ func (req *CreateCredentialOfferRequest) WithType(responseType string) *CreateCr
 
 // ToValues renders req as its query parameters. pre_authorized is always
 // sent explicitly rather than left to the issuer's default; tx_code only
-// when set, and type only when non-empty.
+// when set, type only when non-empty, and width and height only when
+// non-zero.
 func (req *CreateCredentialOfferRequest) ToValues() url.Values {
 	values := url.Values{}
 	values.Set("credential_configuration_id", req.CredentialConfigurationId)
@@ -73,6 +94,12 @@ func (req *CreateCredentialOfferRequest) ToValues() url.Values {
 		values.Set("tx_code", "true")
 	}
 	setIfNotEmpty(values, "type", req.Type)
+	if req.Width != 0 {
+		values.Set("width", strconv.Itoa(req.Width))
+	}
+	if req.Height != 0 {
+		values.Set("height", strconv.Itoa(req.Height))
+	}
 	return values
 }
 
@@ -231,13 +258,22 @@ func NewTxCode(inputMode string, length int) *TxCode {
 // Functions -----------------------------------------------------------------------------------------------------------
 
 // ParseCreateCredentialOfferRequest parses a create-credential-offer
-// request's query parameters; pre_authorized and tx_code are set only by
-// an explicit "true".
+// request's query parameters. An absent width or height is
+// OfferQrDefaultSize; one that isn't a number is zero, which no QR code
+// response type accepts.
 func ParseCreateCredentialOfferRequest(values url.Values) *CreateCredentialOfferRequest {
+	qrSize := func(name string) int {
+		if !values.Has(name) {
+			return OfferQrDefaultSize
+		}
+		size, _ := strconv.Atoi(values.Get(name))
+		return size
+	}
 	return NewCreateCredentialOfferRequest(values.Get("credential_configuration_id"), values.Get("target_user")).
 		WithPreAuthorized(values.Get("pre_authorized") == "true").
 		WithTxCode(values.Get("tx_code") == "true").
-		WithType(values.Get("type"))
+		WithType(values.Get("type")).
+		WithQrSize(qrSize("width"), qrSize("height"))
 }
 
 // ParseCredentialOfferLink parses a credential offer link —

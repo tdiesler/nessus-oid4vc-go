@@ -1,10 +1,14 @@
 package oid4vci
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"image/png"
+	"io"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -14,6 +18,8 @@ import (
 	"github.com/go-jose/go-jose/v4/jose-util/generator"
 	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/jackc/pgx/v5"
+	"github.com/makiuchi-d/gozxing"
+	zxingqr "github.com/makiuchi-d/gozxing/qrcode"
 	"github.com/stretchr/testify/require"
 	co "github.com/tdiesler/nessus-oid4vc-go/pkg/common"
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/protocol"
@@ -99,6 +105,85 @@ func TestCreateCredentialOffer(t *testing.T) {
 
 	_, err = oauth.FetchCredentialOffer("unknown:nonce")
 	require.ErrorContains(t, err, "404")
+}
+
+// TestCreateCredentialOfferQrCode has offers created with QR code response
+// types: uri_qr answers with the offer JSON plus a PNG data URI, at the
+// default size, and qr with just the PNG, at the smaller of the requested
+// width and height — both encoding the offer link. A size out of range, or
+// not a number, and an unknown response type are refused without creating
+// an offer.
+func TestCreateCredentialOfferQrCode(t *testing.T) {
+	maxVaultToken, err := vault.UserpassLogin(co.UserMax, co.UserPassword)
+	require.NoError(t, err)
+	createOffer := func(offerRequest *protocol.CreateCredentialOfferRequest) *http.Response {
+		req, err := http.NewRequest(http.MethodGet, authServer.BaseURL+"/protocol/oid4vc/create-credential-offer?"+offerRequest.ToValues().Encode(), nil)
+		require.NoError(t, err)
+		req.Header.Set(co.VaultTokenHeader, maxVaultToken.Token)
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = resp.Body.Close() })
+		return resp
+	}
+	offerRequest := func() *protocol.CreateCredentialOfferRequest {
+		return protocol.NewCreateCredentialOfferRequest("natural_person_jwt", co.UserAlice).WithPreAuthorized(true)
+	}
+
+	// uri_qr: the offer JSON with a PNG data URI
+	resp := createOffer(offerRequest().WithType(protocol.OfferResponseUriQr))
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var offer protocol.CredentialOfferURI
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&offer))
+	encoded, ok := strings.CutPrefix(offer.QrCode, "data:image/png;base64,")
+	require.True(t, ok, offer.QrCode)
+	data, err := base64.StdEncoding.DecodeString(encoded)
+	require.NoError(t, err)
+	text, size := decodeQrCode(t, data)
+	require.Equal(t, offer.OfferLink(), text)
+	require.Equal(t, protocol.OfferQrDefaultSize, size)
+
+	// qr: just the PNG
+	resp = createOffer(offerRequest().WithType(protocol.OfferResponseQr).WithQrSize(300, 250))
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Equal(t, "image/png", resp.Header.Get("Content-Type"))
+	data, err = io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	text, size = decodeQrCode(t, data)
+	require.Equal(t, 250, size)
+	link, err := protocol.ParseCredentialOfferLink(text)
+	require.NoError(t, err)
+	require.Equal(t, authServer.Issuer+"/credential-offer", link.Issuer)
+	oauth, err := NewOAuthClient()
+	require.NoError(t, err)
+	_, err = oauth.FetchCredentialOffer(link.Nonce)
+	require.NoError(t, err)
+
+	// Rejections
+	for _, c := range []struct {
+		name         string
+		offerRequest *protocol.CreateCredentialOfferRequest
+	}{
+		{name: "too wide", offerRequest: offerRequest().WithType(protocol.OfferResponseQr).WithQrSize(protocol.OfferQrMaxSize+1, 200)},
+		{name: "no height", offerRequest: offerRequest().WithType(protocol.OfferResponseUriQr).WithQrSize(200, -1)},
+		{name: "unknown type", offerRequest: offerRequest().WithType("png")},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			resp := createOffer(c.offerRequest)
+			require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+			var errResp protocol.ErrorResponse
+			require.NoError(t, json.NewDecoder(resp.Body).Decode(&errResp))
+			require.Equal(t, protocol.ErrorInvalidRequest, errResp.Code)
+		})
+	}
+	values := offerRequest().WithType(protocol.OfferResponseQr).ToValues()
+	values.Set("width", "wide")
+	req, err := http.NewRequest(http.MethodGet, authServer.BaseURL+"/protocol/oid4vc/create-credential-offer?"+values.Encode(), nil)
+	require.NoError(t, err)
+	req.Header.Set(co.VaultTokenHeader, maxVaultToken.Token)
+	notANumber, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer func() { _ = notANumber.Body.Close() }()
+	require.Equal(t, http.StatusBadRequest, notANumber.StatusCode)
 }
 
 // TestCreateCredentialOfferRejections confirms an offer isn't created for
@@ -787,6 +872,21 @@ func credentialClaims(t *testing.T, vc string) map[string]any {
 	var claims map[string]any
 	require.NoError(t, json.Unmarshal(payload, &claims))
 	return claims["vc"].(map[string]any)["credentialSubject"].(map[string]any)
+}
+
+// decodeQrCode decodes the text the QR code PNG data encodes, and returns
+// it with the image's width, which must equal its height.
+func decodeQrCode(t *testing.T, data []byte) (string, int) {
+	t.Helper()
+	img, err := png.Decode(bytes.NewReader(data))
+	require.NoError(t, err)
+	bounds := img.Bounds()
+	require.Equal(t, bounds.Dx(), bounds.Dy())
+	bitmap, err := gozxing.NewBinaryBitmapFromImage(img)
+	require.NoError(t, err)
+	result, err := zxingqr.NewQRCodeReader().Decode(bitmap, nil)
+	require.NoError(t, err)
+	return result.GetText(), bounds.Dx()
 }
 
 // deskLeases returns the ids of the outstanding check-in desk credential

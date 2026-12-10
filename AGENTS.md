@@ -41,6 +41,9 @@ current as new conventions get established.
   spec text rather than inferring it solely from a reference implementation's
   output (e.g. Keycloak's) — a reference implementation can make its own
   non-normative convention choices.
+- Keycloak's source is checked out at `../keycloak`, next to this repo.
+  Read it there when Keycloak's actual behavior matters (e.g. an endpoint
+  this project mirrors), rather than fetching it from GitHub.
 - Durable conventions and working-agreement feedback established for this
   project belong in `AGENTS.md`, committed to git — not only in the agent's
   own private cross-session memory — so they travel with the repo for any

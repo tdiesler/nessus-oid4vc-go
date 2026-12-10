@@ -3,10 +3,13 @@ package cmd
 import (
 	"bytes"
 	"fmt"
+	"image/png"
 	"net/url"
 	"strings"
 	"testing"
 
+	"github.com/makiuchi-d/gozxing"
+	zxingqr "github.com/makiuchi-d/gozxing/qrcode"
 	"github.com/stretchr/testify/require"
 	co "github.com/tdiesler/nessus-oid4vc-go/pkg/common"
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/holder"
@@ -14,77 +17,19 @@ import (
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/protocol"
 )
 
-// TestOfferCreate logs in as the Keycloak realm's offer-creating user —
-// that login making it the issuer's current login user — and creates
-// credential offers bound to alice: once through the offer create command,
-// and once per grant/response type combination through the wallet, which
-// leaves QR codes unopened. Each JSON response must reference an offer
-// held by the issuer's credential-offer endpoint and be delivered to
-// alice's wallet, and each QR response must carry a PNG.
+// TestOfferCreate creates credential offers bound to alice with each
+// issuer, Keycloak and vault (see testOfferCreate).
 func TestOfferCreate(t *testing.T) {
-	iss := holder.IssuerKeycloak
-	credConfigId := "oid4vc_natural_person_jwt"
-
-	snapshot := oid4vci.TakeWalletSnapshot(t, iss)
-	defer func() { _ = snapshot.Restore() }()
-
-	login := NewLoginOpts()
-	login.Issuer = iss
-	login.User = co.UserMax
-	login.Password = co.UserPassword
-	require.NoError(t, login.Run())
-
-	create := NewOfferCreateOpts()
-	create.Issuer = iss
-	create.CredentialConfigurationId = credConfigId
-	create.PreAuth = true
-	create.TargetUser = co.UserAlice
-	require.NoError(t, create.Run())
-
-	w, err := holder.NewWallet(iss, "")
-	require.NoError(t, err)
-	require.Equal(t, co.UserMax, w.Username())
-	offerPrefix := w.Issuer().IssuerURL + "/protocol/oid4vc/credential-offer/"
-	pngMagic := []byte("\x89PNG\r\n\x1a\n")
-
-	cases := []struct {
-		preAuth      bool
-		responseType string
+	for _, c := range []struct {
+		iss          string
+		credConfigId string
+		offerPath    string
 	}{
-		{preAuth: true, responseType: protocol.OfferResponseUri},
-		{preAuth: false, responseType: protocol.OfferResponseUri},
-		{preAuth: true, responseType: protocol.OfferResponseUriQr},
-		{preAuth: true, responseType: protocol.OfferResponseQr},
-	}
-	for _, c := range cases {
-		t.Run(fmt.Sprintf("%s/preAuth=%t", c.responseType, c.preAuth), func(t *testing.T) {
-
-			offer, err := w.CreateOffer(credConfigId, co.UserAlice, c.preAuth, false, c.responseType)
-			require.NoError(t, err)
-
-			alice, err := holder.NewWallet(iss, co.UserAlice)
-			require.NoError(t, err)
-			offerURIs := alice.Issuer().Users[co.UserAlice].CredentialOfferURIs
-
-			if c.responseType == protocol.OfferResponseQr {
-				require.Empty(t, offer.OfferLink())
-			} else {
-				uri, err := url.Parse(offer.OfferLink())
-				require.NoError(t, err)
-				require.Equal(t, "openid-credential-offer", uri.Scheme)
-				offerUri := uri.Query().Get("credential_offer_uri")
-				require.True(t, strings.HasPrefix(offerUri, offerPrefix), offerUri)
-				require.NotEmpty(t, offerURIs)
-				received := offerURIs[len(offerURIs)-1]
-				require.Equal(t, offer.Nonce, received.Nonce)
-				require.Empty(t, received.QrCode)
-			}
-
-			if c.responseType == protocol.OfferResponseUri {
-				require.Empty(t, offer.QrPng)
-			} else {
-				require.True(t, bytes.HasPrefix(offer.QrPng, pngMagic))
-			}
+		{iss: holder.IssuerKeycloak, credConfigId: "oid4vc_natural_person_jwt", offerPath: "/protocol/oid4vc/credential-offer/"},
+		{iss: holder.IssuerVault, credConfigId: "natural_person_jwt", offerPath: "/credential-offer/"},
+	} {
+		t.Run(c.iss, func(t *testing.T) {
+			testOfferCreate(t, c.iss, c.credConfigId, c.offerPath)
 		})
 	}
 }
@@ -172,4 +117,95 @@ func clearOffers(t *testing.T, iss string) {
 		conn.CredentialOffers = nil
 	}
 	require.NoError(t, w.Save())
+}
+
+// decodeQrCode decodes the text the QR code PNG data encodes.
+func decodeQrCode(t *testing.T, data []byte) string {
+	t.Helper()
+	img, err := png.Decode(bytes.NewReader(data))
+	require.NoError(t, err)
+	bitmap, err := gozxing.NewBinaryBitmapFromImage(img)
+	require.NoError(t, err)
+	result, err := zxingqr.NewQRCodeReader().Decode(bitmap, nil)
+	require.NoError(t, err)
+	return result.GetText()
+}
+
+// testOfferCreate logs in as max, an offer-creating user — that login
+// making it iss's current login user — and creates offers of credConfigId
+// bound to alice: once through the offer create command, and once per
+// grant/response type combination through the wallet, which leaves QR
+// codes unopened. Each JSON response must reference an offer held by the
+// issuer's credential-offer endpoint, under offerPath, and be delivered to
+// alice's wallet; each QR code must be a PNG encoding the offer link.
+func testOfferCreate(t *testing.T, iss, credConfigId, offerPath string) {
+	snapshot := oid4vci.TakeWalletSnapshot(t, iss)
+	defer func() { _ = snapshot.Restore() }()
+
+	login := NewLoginOpts()
+	login.Issuer = iss
+	login.User = co.UserMax
+	login.Password = co.UserPassword
+	require.NoError(t, login.Run())
+
+	create := NewOfferCreateOpts()
+	create.Issuer = iss
+	create.CredentialConfigurationId = credConfigId
+	create.PreAuth = true
+	create.TargetUser = co.UserAlice
+	require.NoError(t, create.Run())
+
+	w, err := holder.NewWallet(iss, "")
+	require.NoError(t, err)
+	require.Equal(t, co.UserMax, w.Username())
+	offerPrefix := w.Issuer().IssuerURL + offerPath
+	pngMagic := []byte("\x89PNG\r\n\x1a\n")
+
+	cases := []struct {
+		preAuth      bool
+		responseType string
+	}{
+		{preAuth: true, responseType: protocol.OfferResponseUri},
+		{preAuth: false, responseType: protocol.OfferResponseUri},
+		{preAuth: true, responseType: protocol.OfferResponseUriQr},
+		{preAuth: true, responseType: protocol.OfferResponseQr},
+	}
+	for _, c := range cases {
+		t.Run(fmt.Sprintf("%s/preAuth=%t", c.responseType, c.preAuth), func(t *testing.T) {
+
+			offer, err := w.CreateOffer(credConfigId, co.UserAlice, c.preAuth, false, c.responseType)
+			require.NoError(t, err)
+
+			alice, err := holder.NewWallet(iss, co.UserAlice)
+			require.NoError(t, err)
+			offerURIs := alice.Issuer().Users[co.UserAlice].CredentialOfferURIs
+
+			if c.responseType == protocol.OfferResponseQr {
+				require.Empty(t, offer.OfferLink())
+			} else {
+				uri, err := url.Parse(offer.OfferLink())
+				require.NoError(t, err)
+				require.Equal(t, "openid-credential-offer", uri.Scheme)
+				offerUri := uri.Query().Get("credential_offer_uri")
+				require.True(t, strings.HasPrefix(offerUri, offerPrefix), offerUri)
+				require.NotEmpty(t, offerURIs)
+				received := offerURIs[len(offerURIs)-1]
+				require.Equal(t, offer.Nonce, received.Nonce)
+				require.Empty(t, received.QrCode)
+			}
+
+			switch c.responseType {
+			case protocol.OfferResponseUri:
+				require.Empty(t, offer.QrPng)
+			case protocol.OfferResponseUriQr:
+				require.True(t, bytes.HasPrefix(offer.QrPng, pngMagic))
+				require.Equal(t, offer.OfferLink(), decodeQrCode(t, offer.QrPng))
+			case protocol.OfferResponseQr:
+				require.True(t, bytes.HasPrefix(offer.QrPng, pngMagic))
+				encoded, err := protocol.ParseCredentialOfferLink(decodeQrCode(t, offer.QrPng))
+				require.NoError(t, err)
+				require.True(t, strings.HasPrefix(encoded.OfferURI(), offerPrefix), encoded.OfferURI())
+			}
+		})
+	}
 }

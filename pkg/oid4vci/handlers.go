@@ -2,6 +2,7 @@ package oid4vci
 
 import (
 	_ "embed"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -132,7 +133,11 @@ func handleAuthorizeLogin(ci *CredentialIssuer) http.HandlerFunc {
 // Keycloak's create-credential-offer endpoint — an admin API, not part of
 // OID4VCI — authenticated with the caller's own Vault token in the
 // X-Vault-Token header when present, or otherwise their bearer token.
-// Only the "uri" response type is supported.
+// Like Keycloak's, it answers with the offer's CredentialOfferURI as JSON
+// for the "uri" response type, the default; for "uri_qr" with a QR code of
+// the offer link added as a base64 PNG data URI; and for "qr" with just
+// that PNG. The QR code is rendered at the smaller of the requested width
+// and height.
 func handleCreateCredentialOffer(ci *CredentialIssuer) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		vaultToken := r.Header.Get(co.VaultTokenHeader)
@@ -145,8 +150,8 @@ func handleCreateCredentialOffer(ci *CredentialIssuer) http.HandlerFunc {
 		}
 
 		offerRequest := protocol.ParseCreateCredentialOfferRequest(r.URL.Query())
-		if offerRequest.Type != "" && offerRequest.Type != protocol.OfferResponseUri {
-			writeBearerError(w, protocol.NewErrorResponse(protocol.ErrorInvalidRequest, "unsupported response type %q", offerRequest.Type))
+		if err := validateOfferResponse(offerRequest); err != nil {
+			writeBearerError(w, err)
 			return
 		}
 
@@ -162,6 +167,22 @@ func handleCreateCredentialOffer(ci *CredentialIssuer) http.HandlerFunc {
 		if err != nil {
 			writeBearerError(w, err)
 			return
+		}
+
+		// Shape the response
+		if offerRequest.Type == protocol.OfferResponseUriQr || offerRequest.Type == protocol.OfferResponseQr {
+			png, err := offerQrPng(offer.OfferLink(), min(offerRequest.Width, offerRequest.Height))
+			if err != nil {
+				writeBearerError(w, err)
+				return
+			}
+			if offerRequest.Type == protocol.OfferResponseQr {
+				w.Header().Set("Content-Type", "image/png")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(png)
+				return
+			}
+			offer.QrCode = "data:image/png;base64," + base64.StdEncoding.EncodeToString(png)
 		}
 		writeJSON(w, http.StatusOK, offer)
 	}

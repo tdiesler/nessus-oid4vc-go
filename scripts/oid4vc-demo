@@ -68,7 +68,8 @@ do_booking() {
     --password="${PASSWORD}" || return 1
   _run_editable "${OID4VC}" offer create \
     --target-user="${HOLDER}" \
-    --credential-configuration="${credential_configuration}" || return 1
+    --credential-configuration="${credential_configuration}" \
+    --type=uri_qr || return 1
 
   echo
   echo "  Step 4/5: ${HOLDER}'s wallet fetches the offer"

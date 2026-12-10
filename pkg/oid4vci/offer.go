@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/skip2/go-qrcode"
 	"github.com/tdiesler/nessus-oid4vc-go/pkg/protocol"
 )
 
@@ -279,9 +280,37 @@ func newTxCode() (string, error) {
 	return string(code), nil
 }
 
+// offerQrPng renders link — a credential offer link — as a QR code PNG
+// with error correction level L and the standard quiet zone, size pixels
+// wide and high, or larger when the code doesn't fit in size.
+func offerQrPng(link string, size int) ([]byte, error) {
+	code, err := qrcode.New(link, qrcode.Low)
+	if err != nil {
+		return nil, fmt.Errorf("encode offer QR code: %w", err)
+	}
+	return code.PNG(size)
+}
+
 // preAuthorizedCodeHash returns code's hex-encoded SHA-256 hash, the
 // OfferStore's index key for it.
 func preAuthorizedCodeHash(code string) string {
 	sum := sha256.Sum256([]byte(code))
 	return hex.EncodeToString(sum[:])
+}
+
+// validateOfferResponse checks req asks for a supported response type —
+// none, OfferResponseUri, OfferResponseUriQr, or OfferResponseQr — and,
+// for a QR code, a width and height between 1 and OfferQrMaxSize pixels.
+func validateOfferResponse(req *protocol.CreateCredentialOfferRequest) error {
+	switch req.Type {
+	case "", protocol.OfferResponseUri:
+		return nil
+	case protocol.OfferResponseUriQr, protocol.OfferResponseQr:
+		if req.Width < 1 || req.Height < 1 || req.Width > protocol.OfferQrMaxSize || req.Height > protocol.OfferQrMaxSize {
+			return protocol.NewErrorResponse(protocol.ErrorInvalidRequest, "QR code width and height must be between 1 and %d", protocol.OfferQrMaxSize)
+		}
+		return nil
+	default:
+		return protocol.NewErrorResponse(protocol.ErrorInvalidRequest, "unsupported response type %q", req.Type)
+	}
 }
